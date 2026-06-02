@@ -78,7 +78,7 @@ class WebFsAdapter {
     const [dir, name] = await this.getParentAndName(filepath)
     const fileHandle = await dir.getFileHandle(name, { create: true })
     const writable = await (fileHandle as unknown as { createWritable: () => Promise<FileSystemWritableFileStream> }).createWritable()
-    await writable.write(data)
+    await writable.write(data as string)
     await writable.close()
   }
 
@@ -331,23 +331,22 @@ export async function parseGitRepo(
         if (!parentOid) {
           const text = await getCachedBlob(fs, oid, blobCache)
           const lines = text.split('\n').length
-          files.push({ path, additions: lines, deletions: 0 })
+          files.push({ path, additions: lines, deletions: 0, oldContent: '', newContent: text })
         } else if (parentOid !== oid) {
           const [currentText, parentText] = await Promise.all([
             getCachedBlob(fs, oid, blobCache),
             getCachedBlob(fs, parentOid, blobCache),
           ])
           const { additions, deletions } = fastDiff(parentText, currentText)
-          files.push({ path, additions, deletions })
+          files.push({ path, additions, deletions, oldContent: parentText, newContent: currentText })
         }
       }
 
-      // Find deleted files
       for (const [path, parentOid] of parentFiles) {
         if (!currentFiles.has(path)) {
           const parentText = await getCachedBlob(fs, parentOid, blobCache)
           const lines = parentText.split('\n').length
-          files.push({ path, additions: 0, deletions: lines })
+          files.push({ path, additions: 0, deletions: lines, oldContent: parentText, newContent: '' })
         }
       }
     } catch {
