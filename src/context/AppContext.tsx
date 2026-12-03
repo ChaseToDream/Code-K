@@ -17,7 +17,7 @@ type AppAction =
   | { type: 'SET_ACTIVE_REPO'; repoId: string }
   | { type: 'UPDATE_REPO_PROGRESS'; repoId: string; progress: ParseProgress }
   | { type: 'UPDATE_REPO_STOCKS'; repoId: string; stocks: FileStock[] }
-  | { type: 'APPEND_REPO_COMMITS'; repoId: string; commits: CommitDiff[] }
+  | { type: 'APPEND_REPO_COMMITS'; repoId: string; commits: CommitDiff[]; baselineLines?: Record<string, number> }
   | { type: 'SET_REPO_STATUS'; repoId: string; status: RepoInfo['status']; error?: string }
   | { type: 'SET_WS_CONNECTED'; connected: boolean };
 
@@ -60,7 +60,12 @@ function appReducer(state: AppState, action: AppAction): AppState {
       const repo = state.repos[action.repoId];
       if (!repo) return state;
 
-      const updatedStocks = applyCommitsToStocks(repo.stocks, action.commits, action.repoId);
+      const updatedStocks = applyCommitsToStocks(
+        repo.stocks,
+        action.commits,
+        action.repoId,
+        action.baselineLines,
+      );
 
       return { ...state, repos: { ...state.repos, [action.repoId]: { ...repo, stocks: updatedStocks } } };
     }

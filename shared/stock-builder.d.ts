@@ -12,4 +12,10 @@ export function applyCommitsToStocks(
   existingStocks: FileStock[],
   newCommits: CommitDiff[],
   repoId: string,
+  baselineLines?: BaselineLines,
 ): FileStock[]
+
+export function pickBaselineLines(
+  commits: CommitDiff[],
+  baselineLines?: BaselineLines,
+): Record<string, number> | undefined

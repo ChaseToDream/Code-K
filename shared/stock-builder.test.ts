@@ -95,6 +95,45 @@ describe('buildFileStocks / applyCommitsToStocks 契约', () => {
     expect(b.currentLines).toBe(25)
   })
 
+  it('增量合并与全量构建在带基线时结果一致', () => {
+    const baseline = { 'src/A.ts': 100, 'src/B.ts': 20 }
+    const firstBatch = commits.slice(0, 2)
+
+    const full = buildFileStocks(firstBatch, 'repo', baseline)
+    const incremental = applyCommitsToStocks([], firstBatch, 'repo', baseline)
+
+    expect(snapshot(incremental)).toEqual(snapshot(full))
+  })
+
+  it('增量中首次出现的基线文件使用基线作为 open', () => {
+    const c1: CommitLike[] = [
+      { commit: commit('11111111', 1000), files: [file('src/A.ts', 10, 0)] },
+    ]
+    const c2: CommitLike[] = [
+      { commit: commit('22222222', 2000), files: [file('src/B.ts', 5, 0)] },
+    ]
+
+    const prefix = buildFileStocks(c1, 'repo')
+    const merged = applyCommitsToStocks(prefix, c2, 'repo', { 'src/B.ts': 20 })
+
+    const b = merged.find(s => s.path === 'src/B.ts')!
+    expect(b.candles[0].open).toBe(20)
+    expect(b.candles[0].close).toBe(25)
+    expect(b.currentLines).toBe(25)
+    expect(b.status).toBe('active')
+  })
+
+  it('增量中的首次重命名也能继承基线旧路径', () => {
+    const rename: CommitLike[] = [
+      { commit: commit('33333333', 3000), files: [file('src/New.ts', 0, 0, 'src/Old.ts')] },
+    ]
+    const merged = applyCommitsToStocks([], rename, 'repo', { 'src/Old.ts': 42 })
+    const renamed = merged.find(s => s.path === 'src/New.ts')!
+    expect(renamed.candles[0].open).toBe(42)
+    expect(renamed.currentLines).toBe(42)
+    expect(renamed.status).toBe('active')
+  })
+
   it('基线中的旧路径在首次重命名时也能被继承', () => {
     const renameOnly: CommitLike[] = [
       { commit: commit('11111111', 1000), files: [file('src/New.ts', 0, 0, 'src/Old.ts')] },

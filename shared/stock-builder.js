@@ -44,6 +44,42 @@ function getBaseline(baselineLines, path) {
   return baselineLines[path] ?? 0
 }
 
+function hasBaseline(baselineLines, path) {
+  if (!baselineLines) return false
+  if (baselineLines instanceof Map) return baselineLines.has(path)
+  return Object.prototype.hasOwnProperty.call(baselineLines, path)
+}
+
+/**
+ * 从完整基线中挑出某批 commit 涉及路径的子集，供增量推送/增量合并使用。
+ * @param {Array<object>} commits
+ * @param {Record<string, number>|Map<string, number>|undefined} baselineLines
+ * @returns {Record<string, number>|undefined}
+ */
+export function pickBaselineLines(commits, baselineLines) {
+  if (!baselineLines) return undefined
+  const pick = (path) => {
+    if (!path) return undefined
+    if (baselineLines instanceof Map) return baselineLines.get(path)
+    return Object.prototype.hasOwnProperty.call(baselineLines, path) ? baselineLines[path] : undefined
+  }
+
+  const subset = {}
+  let any = false
+  for (const diff of commits) {
+    for (const file of diff.files) {
+      for (const path of [file.path, file.renamedFrom]) {
+        const value = pick(path)
+        if (value !== undefined) {
+          subset[path] = value
+          any = true
+        }
+      }
+    }
+  }
+  return any ? subset : undefined
+}
+
 /**
  * 从 commit 列表构建文件股票数据（全量）
  *
@@ -157,9 +193,11 @@ export function buildFileStocks(commits, repoId = '', baselineLines) {
  * @param {Array<object>} existingStocks
  * @param {Array<object>} newCommits
  * @param {string} repoId
+ * @param {Record<string, number>|Map<string, number>|undefined} [baselineLines]
+ *   本批 commit 涉及路径的窗口起点基线子集
  * @returns {Array<object>}
  */
-export function applyCommitsToStocks(existingStocks, newCommits, repoId) {
+export function applyCommitsToStocks(existingStocks, newCommits, repoId, baselineLines) {
   const stockMap = new Map(existingStocks.map(s => [s.path, s]))
   // 记录已拷贝过的 path，避免同一次合并中对同一 stock 重复拷贝
   const copied = new Set()
@@ -190,20 +228,44 @@ export function applyCommitsToStocks(existingStocks, newCommits, repoId) {
         oldStock.ticker = generateTicker(file.path)
         stockMap.set(file.path, oldStock)
         copied.add(file.path)
+      } else if (
+        file.renamedFrom &&
+        file.path !== file.renamedFrom &&
+        !stockMap.has(file.path) &&
+        hasBaseline(baselineLines, file.renamedFrom)
+      ) {
+        // 旧路径在本次增量之前不在 stocks 中，但存在于窗口起点基线
+        const base = getBaseline(baselineLines, file.renamedFrom)
+        const stock = {
+          path: file.path,
+          ticker: generateTicker(file.path),
+          candles: [],
+          currentLines: base,
+          status: 'active',
+          firstCommit: shortCommit(commit),
+          lastCommit: shortCommit(commit),
+          totalAdditions: 0,
+          totalDeletions: 0,
+          changePercent: 0,
+          repoId,
+        }
+        stockMap.set(file.path, stock)
+        copied.add(file.path)
       }
 
       let stock = mutableCopy(file.path)
 
       if (!stock) {
-        const open = 0
-        const close = Math.max(0, file.additions - file.deletions)
+        const preexisting = hasBaseline(baselineLines, file.path)
+        const open = getBaseline(baselineLines, file.path)
+        const close = Math.max(0, open + file.additions - file.deletions)
         const candle = createCandle(commit, file, open, close)
         stock = {
           path: file.path,
           ticker: generateTicker(file.path),
           candles: [candle],
           currentLines: close,
-          status: computeStatus(close, candle, 1, false),
+          status: computeStatus(close, candle, 1, preexisting),
           firstCommit: shortCommit(commit),
           lastCommit: shortCommit(commit),
           totalAdditions: file.additions,

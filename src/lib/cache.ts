@@ -8,14 +8,15 @@ const STORE_NAME = 'repos'
  * 缓存数据结构版本。当 K 线数据语义发生不兼容变更（如影线 high/low 计算方式改变）时递增，
  * 旧版本缓存会被自动视为未命中，触发重新解析，避免展示陈旧数据。
  */
-export const CACHE_SCHEMA_VERSION = 5
+export const CACHE_SCHEMA_VERSION = 6
 
 interface CachedRepo {
   id: string
   name: string
   path: string
   stocks: FileStock[]
-  commits: CommitDiff[]
+  /** 历史字段；当前不再写入（IndexedDB 体积优化），保留兼容旧缓存 */
+  commits?: CommitDiff[]
   timestamp: number
   commitCount: number
   /** 解析时仓库 HEAD；打开缓存前需与当前 HEAD 比对，避免展示过期数据 */

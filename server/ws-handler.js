@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { startWatching, stopWatching } from './watcher.js'
 import { getCommitsWithDiff, getBaselineLineCounts, buildFileStocks } from './services/parser.js'
+import { pickBaselineLines } from '../shared/stock-builder.js'
 import { generateRepoId } from '../shared/kline-core.js'
 import { handleRequestDiff } from './routes/diff.js'
 import { loadCache, saveCache, getHeadCommit } from './services/cache.js'
@@ -168,7 +169,7 @@ async function handleStartParse(ws, message) {
   }))
 
   // 检查磁盘缓存：HEAD、解析范围与 schema 必须同时匹配
-  const cached = loadCache(repoId)
+  const cached = await loadCache(repoId)
   if (cached && cached.stocks && cached.stocks.length > 0) {
     const currentHead = await getHeadCommit(repoPath)
     const rangeMatches = cached.maxCommits === maxCommits
@@ -273,29 +274,20 @@ async function parseRepoAsync(ws, repoId, repoPath, repoName, maxCommits, abortC
       message: `已获取 ${commits.length} 次提交差异`
     }))
 
-    // 分批推送部分结果（每 10 个 commit 一批），避免阻塞事件循环
-    // 每批传入累积切片 commits.slice(0, i + BATCH_SIZE)，保证前端股票列表单调增长、不闪烁。
-    // NOTE: 每批调用 buildFileStocks 会重新遍历所有已处理 commits。
-    // 对于大仓库（>1000 commits），应考虑改为增量构建或移入 Worker Thread。
+    // 分批推送增量 commits（每 10 个一批），由前端增量合并。
+    // 服务端不再为每批全量重建 stocks，避免 O(n²) CPU 与全量快照带宽。
     const BATCH_SIZE = 10
     for (let i = 0; i < commits.length; i += BATCH_SIZE) {
       if (abortController.signal.aborted) return
 
       const processed = Math.min(i + BATCH_SIZE, commits.length)
-      const partialCommits = commits.slice(0, processed)
-
-      // 使用 setImmediate 将 CPU 密集型计算放到下一个事件循环 tick，避免阻塞
-      const stocks = await new Promise((resolve) => {
-        setImmediate(() => {
-          resolve(buildFileStocks(partialCommits, repoId, baselineLines))
-        })
-      })
+      const batch = commits.slice(i, processed)
 
       ws.send(JSON.stringify({
-        type: 'partial',
+        type: 'partial_delta',
         repoId,
-        stocks,
-        latestCommit: partialCommits[partialCommits.length - 1]
+        commits: batch,
+        baselineLines: pickBaselineLines(batch, baselineLines),
       }))
 
       // 按已处理 commit 数/总数推算剩余时间（秒）
@@ -332,11 +324,12 @@ async function parseRepoAsync(ws, repoId, repoPath, repoName, maxCommits, abortC
     // 避免“刚解析完又全量重解析”的竞态。
     try {
       const currentHead = await getHeadCommit(repoPath)
-      saveCache(repoId, {
+      await saveCache(repoId, {
         repoName,
         repoPath,
         lastHead: currentHead,
         maxCommits,
+        baselineLines,
         stocks: finalStocks,
         commitCount: commits.length,
       })

@@ -3,6 +3,7 @@ import { createChart, CandlestickSeries, HistogramSeries } from 'lightweight-cha
 import type { IChartApi, ISeriesApi, CandlestickData, HistogramData, Time } from 'lightweight-charts'
 import type { FileStock } from '../lib/types'
 import { CHART_COLORS, FIXED_BAR_SPACING, WICK_STYLE } from '../lib/chart-config'
+import { toUniqueTimes } from '../lib/chart-data'
 
 interface KlineChartProps {
   stock: FileStock
@@ -140,7 +141,10 @@ export default function KlineChart({ stock, onChartReady }: KlineChartProps) {
   useEffect(() => {
     if (!chartRef.current || !candleSeriesRef.current || !volumeSeriesRef.current) return
 
-    const candleData: CandlestickData[] = stock.candles.map((c) => ({
+    // 同秒 commit 会产生重复 time，展示层顺延保证 lightweight-charts 的严格升序要求
+    const points = toUniqueTimes(stock.candles)
+
+    const candleData: CandlestickData[] = points.map((c) => ({
       time: c.time as Time,
       open: c.open,
       high: c.high,
@@ -149,7 +153,7 @@ export default function KlineChart({ stock, onChartReady }: KlineChartProps) {
     }))
     candleSeriesRef.current.setData(candleData)
 
-    const volumeData: HistogramData[] = stock.candles.map((c) => ({
+    const volumeData: HistogramData[] = points.map((c) => ({
       time: c.time as Time,
       value: c.volume,
       color: c.close >= c.open ? CHART_COLORS.upVolume : CHART_COLORS.downVolume,

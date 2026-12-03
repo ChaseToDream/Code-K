@@ -164,11 +164,12 @@ export function useWebSocket() {
           });
           break;
 
-        case 'partial':
+        case 'partial_delta':
           dispatchRef.current({
-            type: 'UPDATE_REPO_STOCKS',
+            type: 'APPEND_REPO_COMMITS',
             repoId: message.repoId,
-            stocks: normalizeStocksCandles(message.stocks),
+            commits: message.commits,
+            baselineLines: message.baselineLines,
           });
           break;
 
@@ -187,6 +188,12 @@ export function useWebSocket() {
           break;
 
         case 'parse_started':
+          // 增量协议下必须清空旧数据，避免重连/重解析后 delta 追加导致重复蜡烛
+          dispatchRef.current({
+            type: 'UPDATE_REPO_STOCKS',
+            repoId: message.repoId,
+            stocks: [],
+          });
           dispatchRef.current({
             type: 'SET_REPO_STATUS',
             repoId: message.repoId,
@@ -225,8 +232,26 @@ export function useWebSocket() {
             type: 'APPEND_REPO_COMMITS',
             repoId: message.repoId,
             commits: message.commits,
+            baselineLines: message.baselineLines,
           });
           console.log(`[WebSocket] Applied ${message.commits.length} new commits to ${message.repoName}`);
+          break;
+
+        case 'history_rewritten':
+          // 历史被 reset/rebase/amend：服务端已推进 lastHead，客户端自动触发一次全量重解析
+          console.warn('[WebSocket] History rewritten, re-parsing', message.repoName);
+          dispatchRef.current({
+            type: 'SET_REPO_STATUS',
+            repoId: message.repoId,
+            status: 'parsing',
+          });
+          if (wsInstance?.readyState === WebSocket.OPEN) {
+            wsInstance.send(JSON.stringify({
+              type: 'start_parse',
+              repoPath: message.repoPath,
+              repoName: message.repoName,
+            } satisfies StartParseMessage));
+          }
           break;
       }
     };
