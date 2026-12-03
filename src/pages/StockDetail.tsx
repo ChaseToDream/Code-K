@@ -115,6 +115,12 @@ export default function StockDetail() {
     // 本地解析模式：candle 自带内容，直接渲染
     if (candle.oldContent !== undefined) return
 
+    // 本地缓存为控制 IndexedDB 配额已剥离全文；此时只能提示刷新重解析
+    if (activeRepo.parseMode === 'local') {
+      setDiffError('本地缓存未包含 diff 全文，请点击刷新重新解析后查看')
+      return
+    }
+
     // 后端模式：通过 WebSocket 请求 diff 内容
     setDiffLoading(true)
     pendingDiffRef.current = { commitHash: candle.commitHash, filePath: stock.path }

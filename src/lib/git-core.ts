@@ -12,6 +12,47 @@ if (typeof (globalThis as unknown as { Buffer?: typeof BrowserBuffer }).Buffer =
 type ProgressCallback = (progress: ParseProgress) => void
 type CommitsCallback = (commits: CommitDiff[]) => void
 
+/** 简单 LRU 缓存：按条目数 + 可选权重（如字符数/文件数）双重限制 */
+class LruCache<K, V> {
+  private map = new Map<K, V>()
+  private totalWeight = 0
+  private maxEntries: number
+  private maxWeight: number
+  private weigh: (value: V) => number
+
+  constructor(maxEntries: number, maxWeight = Number.POSITIVE_INFINITY, weigh?: (value: V) => number) {
+    this.maxEntries = maxEntries
+    this.maxWeight = maxWeight
+    this.weigh = weigh ?? (() => 1)
+  }
+
+  get(key: K): V | undefined {
+    if (!this.map.has(key)) return undefined
+    const value = this.map.get(key) as V
+    // 刷新访问顺序
+    this.map.delete(key)
+    this.map.set(key, value)
+    return value
+  }
+
+  set(key: K, value: V): void {
+    if (this.map.has(key)) {
+      this.totalWeight -= this.weigh(this.map.get(key) as V)
+      this.map.delete(key)
+    }
+    this.map.set(key, value)
+    this.totalWeight += this.weigh(value)
+
+    while (this.map.size > this.maxEntries || this.totalWeight > this.maxWeight) {
+      const oldestKey = this.map.keys().next().value as K | undefined
+      if (oldestKey === undefined) break
+      const oldestValue = this.map.get(oldestKey) as V
+      this.map.delete(oldestKey)
+      this.totalWeight -= this.weigh(oldestValue)
+    }
+  }
+}
+
 export class FakeStats {
   size: number
   mode: number
@@ -411,7 +452,7 @@ interface TreeEntry {
 async function getCachedTree(
   fs: WebFsAdapter,
   treeOid: string,
-  cache: Map<string, Map<string, string>>,
+  cache: LruCache<string, Map<string, string>>,
   logPrefix: string
 ): Promise<Map<string, string>> {
   const cached = cache.get(treeOid)
@@ -483,7 +524,7 @@ function parseTree(content: Uint8Array): TreeEntry[] {
 async function getCachedBlob(
   fs: WebFsAdapter,
   oid: string,
-  cache: Map<string, string>,
+  cache: LruCache<string, string>,
   logPrefix: string
 ): Promise<string> {
   const cached = cache.get(oid)
@@ -583,8 +624,8 @@ async function computeWindowBaseline(
   fs: WebFsAdapter,
   logs: Array<{ oid: string; commit: ReturnType<typeof parseCommit> }>,
   commits: CommitDiff[],
-  treeCache: Map<string, Map<string, string>>,
-  blobCache: Map<string, string>,
+  treeCache: LruCache<string, Map<string, string>>,
+  blobCache: LruCache<string, string>,
   logPrefix: string,
 ): Promise<Record<string, number>> {
   const oldest = logs[logs.length - 1]
@@ -692,11 +733,15 @@ export async function parseGitRepo(options: ParseGitRepoOptions): Promise<ParseG
   onProgress?.(createProgress('diffing', 0, logs.length, 'Analyzing diffs...'))
 
   const commits: CommitDiff[] = []
-  const blobCache = new Map<string, string>()
-  const treeCache = new Map<string, Map<string, string>>()
+  // 有界缓存：避免大仓库把全部 blob/tree 常驻内存
+  const blobCache = new LruCache<string, string>(200, 32 * 1024 * 1024, value => value.length)
+  const treeCache = new LruCache<string, Map<string, string>>(80, 200_000, value => value.size)
+  // 按“旧 -> 新”处理，使 partial 增量与最终时间序列都保持正序
+  const chronologicalLogs = [...logs].reverse()
+  let partialSent = 0
 
-  for (let i = 0; i < logs.length; i++) {
-    const entry = logs[i]
+  for (let i = 0; i < chronologicalLogs.length; i++) {
+    const entry = chronologicalLogs[i]
     const commitInfo: CommitInfo = {
       oid: entry.oid || '',
       message: entry.commit?.message || '',
@@ -710,9 +755,9 @@ export async function parseGitRepo(options: ParseGitRepoOptions): Promise<ParseG
       const treeOid = entry.commit?.tree
       if (!treeOid) continue
 
-      // 窗口被 maxCommits 截断时，最老 commit 的父提交不在 logs 中，
+      // 正序处理时，父提交是前一个 commit；最老窗口 commit 的父提交不在窗口内，
       // 仍需读取其 tree，否则会把窗口起点误判为“全部文件新增”。
-      let parentTreeOid = i < logs.length - 1 ? logs[i + 1]?.commit?.tree : undefined
+      let parentTreeOid = i > 0 ? chronologicalLogs[i - 1]?.commit?.tree : undefined
       if (!parentTreeOid) {
         const parentHash = entry.commit?.parent?.[0]
         if (parentHash) {
@@ -800,7 +845,9 @@ export async function parseGitRepo(options: ParseGitRepoOptions): Promise<ParseG
     if (resultCommits) resultCommits.push(commitDiff)
 
     if (onPartialCommit && i > 0 && i % 10 === 0) {
-      onPartialCommit([...commits])
+      // 只发送新增 commits，前端按增量合并
+      onPartialCommit(commits.slice(partialSent))
+      partialSent = commits.length
       await new Promise(r => setTimeout(r, 0))
     }
 
@@ -819,8 +866,6 @@ export async function parseGitRepo(options: ParseGitRepoOptions): Promise<ParseG
       ...extra
     }))
   }
-
-  if (onPartialCommit) onPartialCommit([...commits])
 
   onProgress?.(createProgress('building', logs.length, logs.length, '计算窗口起点基线...'))
   const baselineLines = await computeWindowBaseline(fs, logs, commits, treeCache, blobCache, logPrefix)

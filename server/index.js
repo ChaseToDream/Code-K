@@ -102,7 +102,7 @@ const server = createServer(async (req, res) => {
 
     // /api/cache/stats — 缓存统计
     if (req.method === 'GET' && url.pathname === '/api/cache/stats') {
-      return sendJson(res, 200, getCacheStats())
+      return sendJson(res, 200, await getCacheStats())
     }
 
     // DELETE /api/cache — 清除缓存
@@ -111,10 +111,10 @@ const server = createServer(async (req, res) => {
       if (targetPath) {
         if (targetPath.includes('\0')) return sendJson(res, 400, { error: '无效路径' })
         const repoId = generateRepoId(resolve(targetPath))
-        const deleted = deleteCache(repoId)
+        const deleted = await deleteCache(repoId)
         return sendJson(res, 200, { deleted })
       }
-      const count = clearAllCache()
+      const count = await clearAllCache()
       return sendJson(res, 200, { cleared: count })
     }
 

@@ -3,6 +3,7 @@ import { createChart, CandlestickSeries, HistogramSeries } from 'lightweight-cha
 import type { IChartApi, ISeriesApi, CandlestickData, HistogramData, Time } from 'lightweight-charts'
 import type { IndexCandle } from '../hooks/useMarketIndex'
 import { CHART_COLORS, FIXED_BAR_SPACING, WICK_STYLE } from '../lib/chart-config'
+import { toUniqueTimes } from '../lib/chart-data'
 
 interface MarketIndexChartProps {
   candles: IndexCandle[]
@@ -120,7 +121,7 @@ export default function MarketIndexChart({ candles }: MarketIndexChartProps) {
     })
 
     // 容器晚于数据到达时（空数据 → 有数据），初始化时补写一次数据并对齐右端
-    const initial = candlesRef.current
+    const initial = toUniqueTimes(candlesRef.current)
     if (initial.length > 0) {
       candleSeries.setData(initial.map((c) => ({
         time: c.time as Time,
@@ -162,7 +163,9 @@ export default function MarketIndexChart({ candles }: MarketIndexChartProps) {
 
     if (!chartRef.current || !candleSeriesRef.current || !volumeSeriesRef.current) return
 
-    const candleData: CandlestickData[] = candles.map((c) => ({
+    const points = toUniqueTimes(candles)
+
+    const candleData: CandlestickData[] = points.map((c) => ({
       time: c.time as Time,
       open: c.open,
       high: c.high,
@@ -171,7 +174,7 @@ export default function MarketIndexChart({ candles }: MarketIndexChartProps) {
     }))
     candleSeriesRef.current.setData(candleData)
 
-    const volumeData: HistogramData[] = candles.map((c) => ({
+    const volumeData: HistogramData[] = points.map((c) => ({
       time: c.time as Time,
       value: c.volume,
       color: c.close >= c.open ? CHART_COLORS.upVolume : CHART_COLORS.downVolume,

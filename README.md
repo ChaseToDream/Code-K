@@ -22,9 +22,9 @@
 
 * **缓存加速** — 服务端文件缓存 + 前端 IndexedDB 缓存，重复打开秒加载
 
-* **文件监视** — 后端 `watcher.js` 轮询 HEAD 变更，有新 commit 自动增量解析
+* **文件监视** — 后端 `fs.watch` + 低频轮询兜底，自动增量推送；检测到 reset/rebase 会触发全量重解析
 
-* **实时解析进度** — WebSocket 推送 `progress` / `partial` / `complete` 三阶段
+* **实时解析进度** — WebSocket 推送 `progress` / `partial_delta` / `complete`，增量合并而非全量快照
 
 * **完整图表** — 蜡烛图（lightweight-charts）+ 迷你走势图 + 红绿 diff 对比
 
@@ -116,7 +116,7 @@ npm run electron:build
 │  Dashboard │                        │  ├─ routes/          │
 │  Market    │  WebSocket             │  │  ├─ discover.js    │
 │  Detail    │ ←── progress ───────   │  │  ├─ repo.js        │
-│            │ ←── partial  ──────   │  │  └─ diff.js        │
+│            │ ←── partial_delta ─── │  │  └─ diff.js        │
 │            │ ←── complete ──────   │  ├─ services/         │
 │            │                        │  │  ├─ parser.js      │
 │  (可选)    │  自研 Git 对象读取     │  │  ├─ scanner.js     │
@@ -164,7 +164,7 @@ npm run electron:build
 ├── server/
 │   ├── index.js               # HTTP 服务器入口（路由分发）
 │   ├── ws-handler.js          # WebSocket 消息路由与解析任务编排
-│   ├── watcher.js             # 文件监视（轮询 HEAD 变更）
+│   ├── watcher.js             # fs.watch + 轮询兜底、历史重写检测
 │   ├── git-utils.js           # git 命令封装
 │   ├── routes/
 │   │   ├── discover.js        # /api/discover
@@ -265,7 +265,7 @@ npm run electron:build
 
 * `progress` `{ phase, current, total, message, estimatedTimeRemaining? }` — 进度（ETA 单位：秒）
 
-* `partial` — 阶段性 K 线结果（每 10 个 commit 累积推送一次）
+* `partial_delta` `{ commits, baselineLines? }` — 每 10 个 commit 推送增量，前端增量合并
 
 * `complete` — 最终结果（缓存命中时带 `fromCache: true`）
 
@@ -308,6 +308,8 @@ npm run electron:build
 * 行情列表仅包含窗口内发生过变更的文件；未变更文件暂不生成股票，但窗口内文件的当前行数已按起点基线修正为绝对值
 
 * 本地解析模式的重命名识别基于“旧/新文件 blob 完全一致”；带内容修改的重命名会表现为删除 + 新增，后端模式由 git 自身识别
+
+* 本地 IndexedDB 缓存不保存 diff 全文（控制配额）；从缓存重新打开仓库后，查看历史 diff 需点击刷新重新解析
 
 * 后端缓存持久化在文件系统（Electron 为 `userData/cache`，可用 `CODEK_CACHE_DIR` 覆盖），前端缓存使用 IndexedDB，两者独立，且都会校验 HEAD 后才复用
 

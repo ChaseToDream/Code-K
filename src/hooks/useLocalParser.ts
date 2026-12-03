@@ -1,9 +1,9 @@
 import { useCallback } from 'react'
 import { useAppContext } from './useAppContext'
-import { buildFileStocks, normalizeStocksCandles } from '../lib/kline-data'
+import { buildFileStocks, applyCommitsToStocks, normalizeStocksCandles } from '../lib/kline-data'
 import { generateRepoId } from '../lib/kline-core'
 import { getCachedRepo, setCachedRepo, deleteCachedRepo, CACHE_SCHEMA_VERSION } from '../lib/cache'
-import type { CommitDiff, ParseProgress } from '../lib/types'
+import type { FileStock, ParseProgress } from '../lib/types'
 
 /** 本地解析范围，与 Worker 默认值保持一致 */
 const LOCAL_MAX_COMMITS = 300
@@ -26,12 +26,16 @@ function normalizeProgress(progress: ParseProgress): ParseProgress {
   }
 }
 
-/** 写入 IndexedDB 前剥离每个 commit 每个 file 的全文内容，防止大仓库超配额 */
-function stripContentsForCache(commits: CommitDiff[]): CommitDiff[] {
-  return commits.map(diff => ({
-    ...diff,
-    files: diff.files.map(file => {
-      const stripped = { ...file }
+/**
+ * 写入 IndexedDB 前剥离蜡烛上的全文内容，防止大仓库超配额。
+ * 当前会话内存中仍保留内容；从缓存重新打开时需刷新才能查看 diff。
+ */
+function stripStockContentsForCache(stocks: FileStock[]): FileStock[] {
+  return stocks.map(stock => ({
+    ...stock,
+    candles: stock.candles.map(candle => {
+      if (candle.oldContent === undefined && candle.newContent === undefined) return candle
+      const stripped = { ...candle }
       delete stripped.oldContent
       delete stripped.newContent
       return stripped
@@ -115,7 +119,8 @@ export function useLocalParser() {
     )
     workers.set(repoId, worker)
 
-    const allCommits: CommitDiff[] = []
+    // 增量合并状态（partial），最终 complete 会用全量结果覆盖
+    let partialStocks: FileStock[] = []
 
     const releaseWorker = () => {
       // 仅清理自己，避免误删同仓库重开的新 Worker
@@ -141,25 +146,20 @@ export function useLocalParser() {
 
         case 'partial':
           if (commits && commits.length > 0) {
-            allCommits.length = 0
-            allCommits.push(...commits)
-            // Worker 输出的 commits 是逆序（新->旧），需要反转
-            const stocks = buildFileStocks([...allCommits].reverse(), repoId)
+            partialStocks = applyCommitsToStocks(partialStocks, commits, repoId)
             dispatch({
               type: 'UPDATE_REPO_STOCKS',
               repoId,
-              stocks,
+              stocks: partialStocks,
             })
           }
           break
 
         case 'complete':
           if (commits && commits.length > 0) {
-            allCommits.length = 0
-            allCommits.push(...commits)
-            // Worker 输出的 commits 是逆序（新->旧），需要反转
+            // Worker 输出为时间正序；最终结果带窗口基线，权威覆盖 partial
             const finalStocks = buildFileStocks(
-              [...allCommits].reverse(),
+              commits,
               repoId,
               baselineLines as Record<string, number> | undefined,
             )
@@ -170,16 +170,15 @@ export function useLocalParser() {
             })
 
             // 缓存解析结果（失败不影响主流程）
-            // commits 写入前剥离 oldContent/newContent 全文；candle 上的内容保留在内存不剥离
+            // IndexedDB 中同时剥离 candle 上的全文，控制配额；当前会话内存仍保留
             try {
               await setCachedRepo({
                 id: repoId,
                 name: repoName,
                 path: repoName,
-                stocks: finalStocks,
-                commits: stripContentsForCache(allCommits),
+                stocks: stripStockContentsForCache(finalStocks),
                 timestamp: Date.now(),
-                commitCount: allCommits.length,
+                commitCount: commits.length,
                 headOid: typeof headOid === 'string' ? headOid : undefined,
                 maxCommits: LOCAL_MAX_COMMITS,
                 schemaVersion: CACHE_SCHEMA_VERSION,
