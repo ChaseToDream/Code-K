@@ -43,14 +43,49 @@ const activeParses = new Map()
 
 /**
  * 设置 WebSocket 服务器
+ *
+ * @param {import('ws').WebSocketServer} wss
+ * @param {{ authToken?: string, isOriginAllowed?: (origin: string|undefined) => boolean }} [options]
  */
-export function setupWebSocket(wss) {
-  wss.on('connection', (ws) => {
+export function setupWebSocket(wss, options = {}) {
+  const authToken = options.authToken || ''
+  const isOriginAllowed = options.isOriginAllowed || (() => true)
+
+  wss.on('connection', (ws, req) => {
+    const origin = req.headers.origin
+    if (!isOriginAllowed(origin)) {
+      console.warn('[WebSocket] Rejected connection from origin:', origin)
+      ws.close(1008, 'Origin not allowed')
+      return
+    }
+
+    if (authToken) {
+      let token = ''
+      try {
+        token = new URL(req.url || '/', 'http://localhost').searchParams.get('token') || ''
+      } catch {
+        token = ''
+      }
+      if (token !== authToken) {
+        console.warn('[WebSocket] Rejected connection with invalid token')
+        ws.close(1008, 'Unauthorized')
+        return
+      }
+    }
+
     console.log('[WebSocket] Client connected')
 
     ws.on('message', async (data) => {
       try {
         const message = JSON.parse(data.toString())
+        if (!message || typeof message !== 'object' || typeof message.type !== 'string') {
+          ws.send(JSON.stringify({
+            type: 'error',
+            message: '无效的消息格式',
+            code: 'UNKNOWN_TYPE'
+          }))
+          return
+        }
         console.log('[WebSocket] Received:', message.type)
 
         switch (message.type) {
@@ -98,7 +133,15 @@ export function setupWebSocket(wss) {
  * 开始解析仓库 — 优先使用缓存
  */
 async function handleStartParse(ws, message) {
-  const { repoPath: rawRepoPath, repoName, maxCommits = 300 } = message
+  const { repoPath: rawRepoPath, repoName: rawRepoName } = message
+
+  const requestedMaxCommits = Number(message.maxCommits)
+  const maxCommits = Number.isInteger(requestedMaxCommits) && requestedMaxCommits > 0
+    ? Math.min(requestedMaxCommits, 5000)
+    : 300
+  const repoName = typeof rawRepoName === 'string' && rawRepoName.trim()
+    ? rawRepoName.trim().slice(0, 200)
+    : 'repo'
 
   const repoPath = validateRepoPathForWS(rawRepoPath)
   if (!repoPath) {
@@ -124,12 +167,15 @@ async function handleStartParse(ws, message) {
     repoName
   }))
 
-  // 检查磁盘缓存
+  // 检查磁盘缓存：HEAD、解析范围与 schema 必须同时匹配
   const cached = loadCache(repoId)
   if (cached && cached.stocks && cached.stocks.length > 0) {
     const currentHead = await getHeadCommit(repoPath)
-    if (currentHead && cached.lastHead === currentHead) {
-      // 缓存命中：HEAD 未变，直接返回
+    const rangeMatches = cached.maxCommits === maxCommits
+    const headMatches = !!currentHead && cached.lastHead === currentHead
+
+    if (rangeMatches && headMatches) {
+      // 缓存命中：HEAD 与解析范围均未变，直接返回
       console.log(`[Cache] Hit for ${repoName}: ${cached.stocks.length} stocks, ${cached.commitCount} commits`)
       ws.send(JSON.stringify({
         type: 'complete',
@@ -144,8 +190,10 @@ async function handleStartParse(ws, message) {
       startWatching(repoId, repoPath, repoName, ws)
       return
     }
-    // HEAD 变了，缓存失效，删除
-    console.log(`[Cache] Stale for ${repoName}, will re-parse`)
+
+    console.log(
+      `[Cache] Stale for ${repoName} (rangeMatches=${rangeMatches}, headMatches=${headMatches}), will re-parse`
+    )
   }
 
   // 缓存未命中，开始解析
@@ -263,26 +311,34 @@ async function parseRepoAsync(ws, repoId, repoPath, repoName, maxCommits, abortC
       })
     })
 
+    const totalTime = Date.now() - startTime
+
+    // 先落盘缓存再发 complete：确保客户端收到完成态后立即重新打开时必然命中，
+    // 避免“刚解析完又全量重解析”的竞态。
+    try {
+      const currentHead = await getHeadCommit(repoPath)
+      saveCache(repoId, {
+        repoName,
+        repoPath,
+        lastHead: currentHead,
+        maxCommits,
+        stocks: finalStocks,
+        commitCount: commits.length,
+      })
+    } catch (cacheErr) {
+      console.error('[Cache] Failed to persist parse result:', cacheErr.message)
+    }
+
     ws.send(JSON.stringify({
       type: 'complete',
       repoId,
       repoName,
       stocks: finalStocks,
       totalCommits: commits.length,
-      totalTime: Date.now() - startTime
+      totalTime
     }))
 
-    console.log(`[WebSocket] Parse complete for ${repoName}: ${commits.length} commits, ${finalStocks.length} stocks, ${Date.now() - startTime}ms`)
-
-    // 保存到磁盘缓存
-    const currentHead = await getHeadCommit(repoPath)
-    saveCache(repoId, {
-      repoName,
-      repoPath,
-      lastHead: currentHead,
-      stocks: finalStocks,
-      commitCount: commits.length,
-    })
+    console.log(`[WebSocket] Parse complete for ${repoName}: ${commits.length} commits, ${finalStocks.length} stocks, ${totalTime}ms`)
 
     // 解析完成后启动实时监视
     await startWatching(repoId, repoPath, repoName, ws)

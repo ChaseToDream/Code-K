@@ -18,7 +18,7 @@
 
 * **仓库自动发现** — 扫描 `~/Desktop`、`~/Documents`、`D:\codeFile` 等常见目录
 
-* **双解析模式** — 后端 WebSocket 实时解析 + 前端 `isomorphic-git` 本地解析（无需后端）
+* **双解析模式** — 后端 WebSocket 实时解析 + 前端 File System Access 本地解析（无需后端）
 
 * **缓存加速** — 服务端文件缓存 + 前端 IndexedDB 缓存，重复打开秒加载
 
@@ -28,7 +28,7 @@
 
 * **完整图表** — 蜡烛图（lightweight-charts）+ 迷你走势图 + 红绿 diff 对比
 
-* **虚拟列表** — `react-window` 大列表高性能渲染
+* **虚拟列表** — 自研固定行高虚拟滚动，大列表高性能渲染
 
 * **数据导出** — 行情列表导出 CSV，个股页导出 K 线 PNG 与明细 JSON
 
@@ -49,9 +49,9 @@
 | 前端     | React 19 · TypeScript 6 · Vite 8 · Tailwind CSS v4    |
 | 路由     | react-router-dom v7                                   |
 | 图表     | lightweight-charts v5 · 自定义 SparklineChart            |
-| 列表     | react-window（虚拟滚动）                                    |
+| 列表     | 自研虚拟滚动（固定行高 + ResizeObserver）                          |
 | 后端     | Node.js · `ws`（WebSocket）· 原生 `child_process` 调 `git` |
-| 前端 Git | isomorphic-git（本地解析模式，无需后端）                           |
+| 前端 Git | File System Access API + 自研 Git 对象解析（无需后端）              |
 | 缓存     | 服务端文件缓存 · 前端 IndexedDB                                |
 | 桌面     | Electron 42 · electron-builder（Portable）              |
 | 测试     | Vitest                                                |
@@ -101,7 +101,7 @@ npm run electron:build
 
 ## 使用流程
 
-1. **首页（Home）** — 选择文件夹或手动输入路径，自动验证是否为 Git 仓库
+1. **首页（Home）** — 选择文件夹，自动验证是否为 Git 仓库
 2. **大盘（Dashboard）** — 查看仓库综合指数走势、板块分布、涨跌幅 / 成交量排行
 3. **行情页（Market）** — 查看所有"股票"列表，可按市值 / 涨跌 / 成交量 / 交易数排序，按状态筛选
 4. **股票详情（StockDetail）** — 点击任意文件查看 K 线图、提交历史，点击具体 commit 可查看红绿 diff
@@ -119,7 +119,7 @@ npm run electron:build
 │            │ ←── partial  ──────   │  │  └─ diff.js        │
 │            │ ←── complete ──────   │  ├─ services/         │
 │            │                        │  │  ├─ parser.js      │
-│  (可选)    │  isomorphic-git        │  │  ├─ scanner.js     │
+│  (可选)    │  自研 Git 对象读取     │  │  ├─ scanner.js     │
 │  前端本地  │ ── 前端直接读取 ──→    │  │  └─ cache.js       │
 │  解析模式  │  FileSystemHandle      │  ├─ lib/kline-core.js│
 │            │                        │  ├─ ws-handler.js    │
@@ -133,8 +133,8 @@ npm run electron:build
 
 | 模式     | 触发条件                             | 说明                                            |
 | ------ | -------------------------------- | --------------------------------------------- |
-| 后端解析   | 手动输入绝对路径                         | 通过 WebSocket 调用服务端 `git` 命令，支持缓存和文件监视         |
-| 前端本地解析 | 使用文件夹选择器 (`showDirectoryPicker`) | 使用 `isomorphic-git` + Web Worker 在浏览器内完成，无需后端 |
+| 后端解析   | Electron 原生目录选择 / 仓库发现列表           | 通过 WebSocket 调用服务端 `git` 命令，支持缓存和文件监视         |
+| 前端本地解析 | 使用文件夹选择器 (`showDirectoryPicker`) | 使用 File System Access + 自研对象读取 + Web Worker，无需后端 |
 
 ### K 线生成规则
 
@@ -157,17 +157,16 @@ npm run electron:build
 ```
 .
 ├── electron/
-│   ├── main.ts               # Electron 主进程（窗口管理、IPC、后端进程）
-│   ├── preload.ts             # 预加载脚本（安全 IPC 桥接）
-│   └── updater.ts             # 自动更新逻辑
+│   ├── main.ts               # Electron 主进程（窗口管理、IPC、内嵌后端）
+│   └── preload.ts             # 预加载脚本（安全 IPC 桥接）
 ├── server/
 │   ├── index.js               # HTTP 服务器入口（路由分发）
 │   ├── ws-handler.js          # WebSocket 消息路由与解析任务编排
 │   ├── watcher.js             # 文件监视（轮询 HEAD 变更）
 │   ├── git-utils.js           # git 命令封装
 │   ├── routes/
-│   │   ├── discover.js        # /api/discover、/api/resolve
-│   │   ├── repo.js            # /api/log、/api/diff
+│   │   ├── discover.js        # /api/discover
+│   │   ├── repo.js            # /api/log
 │   │   └── diff.js            # WebSocket diff 请求处理
 │   ├── services/
 │   │   ├── parser.js          # buildFileStocks()、getCommitsWithDiff()
@@ -182,7 +181,7 @@ npm run electron:build
 │   │   ├── SparklineChart.tsx # 迷你走势 SVG 图
 │   │   ├── DiffViewer.tsx     # 红绿 diff 对比
 │   │   ├── FileTree.tsx       # 文件树导航
-│   │   ├── VirtualStockList.tsx # 虚拟滚动股票列表（react-window）
+│   │   ├── VirtualStockList.tsx # 自研虚拟滚动股票列表
 │   │   ├── MarketIndexChart.tsx # 大盘指数图
 │   │   ├── MarketStats.tsx    # 市场统计数据
 │   │   ├── TopMovers.tsx      # 涨跌幅排行
@@ -199,7 +198,7 @@ npm run electron:build
 │   │   ├── useAppContext.ts   # Context 消费 hook
 │   │   ├── useRepo.ts         # 仓库管理（多仓库、标签页）
 │   │   ├── useWebSocket.ts    # WebSocket 连接与消息处理
-│   │   ├── useLocalParser.ts  # 前端本地解析（isomorphic-git）
+│   │   ├── useLocalParser.ts  # 前端本地解析（模块级 Worker/句柄管理）
 │   │   ├── useMarketIndex.ts  # 大盘指数计算
 │   │   └── useShortcuts.ts    # 键盘快捷键
 │   ├── context/
@@ -208,14 +207,13 @@ npm run electron:build
 │   │   ├── types.ts           # TypeScript 类型定义
 │   │   ├── kline-core.ts      # K 线核心算法（前端版）
 │   │   ├── kline-data.ts      # buildFileStocks（前端版，本地解析用）
-│   │   ├── git-core.ts        # isomorphic-git 封装
+│   │   ├── git-core.ts        # 自研 Git 对象读取与行级 diff
 │   │   ├── git-parser.ts      # 前端 git 解析器
 │   │   ├── git-worker.ts      # Web Worker（git 解析不阻塞 UI）
 │   │   ├── cache.ts           # IndexedDB 缓存
 │   │   └── export.ts          # 数据导出
 │   ├── utils/
 │   │   └── format.ts          # 数字 / 日期格式化
-│   ├── polyfills.ts           # Buffer polyfill
 │   ├── App.tsx / main.tsx
 │   └── index.css              # Tailwind v4 + ex-* design tokens
 ├── scripts/
@@ -237,12 +235,15 @@ npm run electron:build
 
 | 路径                             | 方法     | 说明                      |
 | ------------------------------ | ------ | ----------------------- |
+| `/api/health`                  | GET    | 健康检查（不要求 token）          |
 | `/api/discover`                | GET    | 扫描常见目录的 Git 仓库          |
 | `/api/log?path=<repo>&limit=N` | GET    | 获取仓库提交列表                |
 | `/api/cache/stats`             | GET    | 查看缓存统计信息                |
 | `/api/cache?path=<repo>`       | DELETE | 清除指定仓库缓存（不传 path 则清除全部） |
 
-### WebSocket（`ws://localhost:3001`）
+> 服务默认仅监听 `127.0.0.1`；Electron 启动时会注入随机 `CODEK_AUTH_TOKEN`，HTTP 需携带 `X-CodeK-Token`，WebSocket 需携带 `?token=`。
+
+### WebSocket（浏览器开发：`ws://127.0.0.1:3001`；Electron：主进程分配的动态端口）
 
 **客户端 → 服务端：**
 
@@ -290,13 +291,15 @@ npm run electron:build
 
 * 仅支持本地 Git 仓库（远程仓库未支持）
 
-* 默认最多分析 300 次 commit，可在 `server/services/parser.js` 中调整
+* 默认最多分析 300 次 commit；缓存会记录解析范围，范围变化时自动失效
 
-* 前端本地解析模式需浏览器支持 `showDirectoryPicker`（Firefox / Safari 暂不支持，可手动输入路径走后端解析）
+* 前端本地解析模式需浏览器支持 `showDirectoryPicker`（Firefox / Safari 暂不支持）；当前仅支持 loose object 仓库，packfile 支持规划中，可先用后端解析
 
 * 大仓库首次解析可能较慢（`buildFileStocks` 单线程同步执行），后续打开有缓存加速
 
-* 后端缓存持久化在文件系统，前端缓存使用 IndexedDB，两者独立
+* 后端缓存持久化在文件系统，前端缓存使用 IndexedDB，两者独立，且都会校验 HEAD 后才复用
+
+* 后端默认仅监听 `127.0.0.1`；Electron 会注入随机 token。如需局域网访问，请显式设置 `CODEK_HOST` 与 `CODEK_ALLOWED_ORIGINS`
 
 ***
 

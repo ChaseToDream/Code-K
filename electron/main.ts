@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { spawn, ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -10,20 +12,6 @@ const __dirname = dirname(__filename)
 
 // 环境判断
 const isDev = process.env.NODE_ENV === 'development'
-
-/**
- * 获取应用根目录（兼容开发、打包、portable 模式）
- */
-function getAppRoot(): string {
-  if (isDev) {
-    return join(__dirname, '..')
-  }
-  // portable 模式下 process.resourcesPath 指向临时解压目录
-  // 用 app.getAppPath() 更可靠，它指向 app.asar 或 unpacked 目录的父级
-  const appPath = app.getAppPath()
-  // app.getAppPath() 在 asar 模式下指向 app.asar 文件本身，需要取父目录
-  return dirname(appPath)
-}
 
 // 防止多开 - 必须在 app.whenReady() 之前调用
 const gotTheLock = app.requestSingleInstanceLock()
@@ -36,8 +24,14 @@ let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let backendProcess: ChildProcess | null = null
 
-// 后端端口
-const BACKEND_PORT = 3001
+// 内嵌后端：动态端口 + 一次性 token（创建窗口前确定）
+let backendPort = 3001
+let backendToken = ''
+
+// 渲染进程通过同步 IPC 获取后端信息（preload 在窗口创建时读取）
+ipcMain.on('backend:getInfo', (event) => {
+  event.returnValue = { port: backendPort, token: backendToken }
+})
 
 // 性能监控
 const perfMarks = {
@@ -47,13 +41,59 @@ const perfMarks = {
 }
 
 /**
- * 启动内嵌 Node.js 后端服务
+ * 后端脚本路径。
+ * 开发态：仓库根目录 server-out/index.js（__dirname 为 electron/out）
+ * 打包态：extraResources 复制到 <resources>/server/index.js
  */
-function startBackend(): Promise<void> {
+function getServerPath(): string {
+  // 以 app.isPackaged 而不是 NODE_ENV 判断：electron:preview 也运行未打包代码
+  return app.isPackaged
+    ? join(process.resourcesPath, 'server', 'index.js')
+    : join(__dirname, '..', '..', 'server-out', 'index.js')
+}
+
+/** 申请一个空闲端口（仅回环） */
+function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
-    const serverPath = isDev
-      ? join(__dirname, '..', 'server-out', 'index.js')
-      : join(getAppRoot(), 'resources', 'server', 'index.js')
+    const probe = createServer()
+    probe.once('error', reject)
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address()
+      const port = typeof address === 'object' && address ? address.port : 0
+      probe.close(() => {
+        if (port > 0) resolve(port)
+        else reject(new Error('无法分配后端端口'))
+      })
+    })
+  })
+}
+
+/** 轮询健康检查，确认后端真正可用（而不是仅进程被创建） */
+async function waitForBackend(port: number, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        headers: backendToken ? { 'X-CodeK-Token': backendToken } : undefined,
+      })
+      if (res.ok) return
+    } catch {
+      // 后端尚未监听，继续等待
+    }
+    await new Promise(resolve => setTimeout(resolve, 300))
+  }
+
+  throw new Error(`后端健康检查超时（${timeoutMs}ms）`)
+}
+
+/**
+ * 启动内嵌后端。
+ * 使用 Electron 自身的 Node 运行时（ELECTRON_RUN_AS_NODE），不依赖用户安装 Node。
+ */
+function startBackend(port: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const serverPath = getServerPath()
 
     if (!existsSync(serverPath)) {
       reject(new Error(`后端服务文件不存在: ${serverPath}`))
@@ -62,47 +102,85 @@ function startBackend(): Promise<void> {
 
     console.log('[Electron] 启动后端服务:', serverPath)
 
-    backendProcess = spawn('node', [serverPath], {
-      env: { ...process.env, PORT: String(BACKEND_PORT) },
+    let settled = false
+
+    const child = spawn(process.execPath, [serverPath], {
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+        PORT: String(port),
+        CODEK_AUTH_TOKEN: backendToken,
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     })
+    backendProcess = child
 
-    let started = false
-
-    backendProcess.stdout?.on('data', (data: Buffer) => {
-      const output = data.toString().trim()
-      console.log('[Backend]', output)
-      if (output.includes('服务器已启动') && !started) {
-        started = true
-        perfMarks.backendReady = performance.now()
-        console.log(`[Performance] 后端启动耗时: ${(perfMarks.backendReady - perfMarks.start).toFixed(0)}ms`)
-        resolve()
-      }
+    child.stdout?.on('data', (data: Buffer) => {
+      console.log('[Backend]', data.toString().trim())
     })
 
-    backendProcess.stderr?.on('data', (data: Buffer) => {
+    child.stderr?.on('data', (data: Buffer) => {
       console.error('[Backend Error]', data.toString().trim())
     })
 
-    backendProcess.on('error', (err) => {
+    child.on('error', (err) => {
       console.error('[Backend Process Error]', err)
-      if (!started) reject(err)
-    })
-
-    backendProcess.on('exit', (code) => {
-      console.log(`[Backend] 进程退出，代码: ${code}`)
-      backendProcess = null
-    })
-
-    // 5秒超时兜底
-    setTimeout(() => {
-      if (!started) {
-        started = true
-        resolve()
+      if (!settled) {
+        settled = true
+        reject(err)
       }
-    }, 5000)
+    })
+
+    child.on('exit', (code) => {
+      console.log(`[Backend] 进程退出，代码: ${code}`)
+      if (backendProcess === child) backendProcess = null
+      if (!settled) {
+        settled = true
+        reject(new Error(`后端进程提前退出（code=${code}）`))
+      }
+    })
+
+    waitForBackend(port).then(() => {
+      if (settled) return
+      settled = true
+      perfMarks.backendReady = performance.now()
+      console.log(`[Performance] 后端启动耗时: ${(perfMarks.backendReady - perfMarks.start).toFixed(0)}ms`)
+      resolve()
+    }).catch((err) => {
+      if (settled) return
+      settled = true
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // 进程可能已退出
+      }
+      reject(err)
+    })
   })
+}
+
+/**
+ * 启动后端并在端口冲突等情况下重试。
+ * 成功后 backendPort 对渲染进程可见（preload 通过同步 IPC 读取）。
+ */
+async function ensureBackend(): Promise<void> {
+  let lastError: unknown = null
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const port = await findFreePort()
+    try {
+      await startBackend(port)
+      backendPort = port
+      return
+    } catch (err) {
+      lastError = err
+      console.error(`[Electron] 后端启动失败（第 ${attempt} 次）:`, err)
+      stopBackend()
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('无法启动后端服务')
 }
 
 /**
@@ -120,7 +198,7 @@ function stopBackend() {
  * 创建主窗口 - 性能优化版本
  */
 function createWindow() {
-  perfMarks.start = performance.now()
+  if (!perfMarks.start) perfMarks.start = performance.now()
 
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -160,7 +238,8 @@ function createWindow() {
     mainWindow.loadURL('http://localhost:5173')
     mainWindow.webContents.openDevTools({ mode: 'detach' })
   } else {
-    mainWindow.loadFile(join(__dirname, '..', 'dist', 'index.html'))
+    // app.getAppPath() 指向 app.asar 根目录；dist 与其同级
+    mainWindow.loadFile(join(app.getAppPath(), 'dist', 'index.html'))
   }
 
   // 加载完成后显示窗口（避免白屏）
@@ -219,11 +298,25 @@ function createWindow() {
  * 创建系统托盘
  */
 function createTray() {
-  const iconPath = join(__dirname, '..', 'public', 'favicon.svg')
-  const trayIcon = nativeImage.createFromPath(iconPath)
+  const iconPath = isDev
+    ? join(__dirname, '..', '..', 'public', 'favicon.ico')
+    : join(app.getAppPath(), 'dist', 'favicon.ico')
 
-  tray = new Tray(trayIcon.resize({ width: 16, height: 16 }))
-  tray.setToolTip('Code-K - 代码交易所')
+  let createdTray: Tray
+  try {
+    const trayIcon = nativeImage.createFromPath(iconPath)
+    if (trayIcon.isEmpty()) {
+      console.warn('[Electron] 托盘图标为空，跳过托盘创建:', iconPath)
+      return
+    }
+    createdTray = new Tray(trayIcon.resize({ width: 16, height: 16 }))
+  } catch (err) {
+    console.error('[Electron] 创建托盘失败:', err)
+    return
+  }
+
+  tray = createdTray
+  createdTray.setToolTip('Code-K - 代码交易所')
 
   const contextMenu = Menu.buildFromTemplate([
     {
@@ -247,8 +340,8 @@ function createTray() {
     },
   ])
 
-  tray.setContextMenu(contextMenu)
-  tray.on('click', () => {
+  createdTray.setContextMenu(contextMenu)
+  createdTray.on('click', () => {
     if (mainWindow) {
       if (mainWindow.isVisible()) {
         mainWindow.hide()
@@ -399,8 +492,11 @@ app.on('second-instance', () => {
 
 app.whenReady().then(async () => {
   try {
-    // 启动后端服务
-    await startBackend()
+    perfMarks.start = performance.now()
+
+    // 生成一次性 token，并启动内嵌后端（动态端口，不依赖系统 Node）
+    backendToken = randomUUID()
+    await ensureBackend()
 
     // 创建窗口和菜单
     createMenu()

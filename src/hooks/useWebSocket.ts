@@ -1,19 +1,10 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { useAppContext } from './useAppContext';
 import { normalizeStocksCandles } from '../lib/kline-data';
+import { getBackendWsUrl } from '../lib/backend';
 import type { ServerMessage, StartParseMessage, StopParseMessage, RequestDiffDetail, DiffDetailMessage } from '../lib/types';
 
-/**
- * 获取 WebSocket 连接地址
- * Electron 环境下使用 localhost，浏览器环境使用当前 hostname
- */
-const getWsUrl = () => {
-  const isElectron = typeof window !== 'undefined' && !!(window as unknown as Record<string, unknown>).electron
-  const host = isElectron ? 'localhost' : window.location.hostname
-  return `ws://${host}:3001`
-}
-
-const WS_URL = getWsUrl();
+const WS_URL = getBackendWsUrl();
 const RECONNECT_DELAY = 3000;
 const MAX_RECONNECT_ATTEMPTS = 10;
 
