@@ -121,7 +121,7 @@ npm run electron:build
 │            │                        │  │  ├─ parser.js      │
 │  (可选)    │  自研 Git 对象读取     │  │  ├─ scanner.js     │
 │  前端本地  │ ── 前端直接读取 ──→    │  │  └─ cache.js       │
-│  解析模式  │  FileSystemHandle      │  ├─ shared/*.js      │
+│  解析模式  │  FileSystemHandle      │  ├─ ../shared/*.js   │
 │            │                        │  ├─ ws-handler.js    │
 │            │                        │  └─ watcher.js       │
 └────────────┘                        └──────────────────────┘
@@ -208,15 +208,15 @@ npm run electron:build
 │   │   └── AppContext.tsx     # 全局状态（Context + Reducer）
 │   ├── lib/
 │   │   ├── types.ts           # TypeScript 类型定义
+│   │   ├── backend.ts         # 后端地址 / token / API 请求封装
 │   │   ├── kline-core.ts      # shared/kline-core 的类型化入口
 │   │   ├── kline-data.ts      # shared/stock-builder 的入口 + 缓存规范化
+│   │   ├── chart-config.ts    # 图表配色与 K 线样式常量
+│   │   ├── chart-data.ts      # 图表时间轴去重等辅助
 │   │   ├── git-core.ts        # Git 对象读取（loose + packfile 回退）与行级 diff
-│   │   ├── git-parser.ts      # 前端 git 解析器
 │   │   ├── git-worker.ts      # Web Worker（git 解析不阻塞 UI）
 │   │   ├── cache.ts           # IndexedDB 缓存
 │   │   └── export.ts          # 数据导出
-│   ├── utils/
-│   │   └── format.ts          # 数字 / 日期格式化
 │   ├── App.tsx / main.tsx
 │   └── index.css              # Tailwind v4 + ex-* design tokens
 ├── shared/                    # 前后端共享唯一实现
@@ -226,6 +226,7 @@ npm run electron:build
 │   ├── build-electron.js      # Electron 构建脚本
 │   └── gen-ico.js             # 图标生成
 ├── public/                    # 静态资源（favicon）
+├── .github/workflows/ci.yml   # CI（lint / typecheck / test / build）
 ├── vite.config.ts             # Vite + React + Tailwind + /api 代理
 ├── vitest.config.ts           # 测试配置
 ├── tsconfig.json              # Project references（app + node）
@@ -249,6 +250,7 @@ npm run electron:build
 | `/api/cache?path=<repo>`       | DELETE | 清除指定仓库缓存（不传 path 则清除全部） |
 
 > 服务默认仅监听 `127.0.0.1`；Electron 启动时会注入随机 `CODEK_AUTH_TOKEN`，HTTP 需携带 `X-CodeK-Token`，WebSocket 需携带 `?token=`。
+> 日志级别可通过 `CODEK_LOG_LEVEL=debug|info|warn|error` 控制（默认 `info`），`GET /api/logs` 可读取最近日志。
 
 ### WebSocket（浏览器开发：`ws://127.0.0.1:3001`；Electron：主进程分配的动态端口）
 
@@ -289,9 +291,13 @@ npm run electron:build
 | `npm run typecheck`      | 前端 + Electron 类型检查       |
 | `npm run lint`           | 运行 ESLint（含 server/shared） |
 | `npm run test`           | 运行 Vitest 单元/集成测试       |
+| `npm run test:watch`     | 以监听模式运行测试              |
 | `npm run verify`         | lint + typecheck + test 一键校验 |
 | `npm run preview`        | 预览生产构建                  |
+| `npm run build:electron` | 构建 Electron 主进程与后端单文件（开发配置） |
+| `npm run build:electron:prod` | 同上，使用生产配置         |
 | `npm run electron:dev`   | Electron 开发模式           |
+| `npm run electron:preview` | 生产构建后以未打包模式预览     |
 | `npm run electron:build` | 打包 Electron Portable 应用 |
 
 ***

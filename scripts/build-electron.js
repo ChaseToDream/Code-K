@@ -9,7 +9,9 @@ const projectRoot = join(__dirname, '..')
 const electronOutDir = join(projectRoot, 'electron', 'out')
 const serverOutDir = join(projectRoot, 'server-out')
 
-const nodeEnv = JSON.stringify(process.env.NODE_ENV || 'development')
+// 用命令行标记控制构建配置，避免依赖 Windows 专用的 `set` / POSIX 的 `export`
+const isProduction = process.argv.includes('--production') || process.env.NODE_ENV === 'production'
+const nodeEnv = JSON.stringify(isProduction ? 'production' : 'development')
 
 // ==================== Electron 构建 ====================
 
