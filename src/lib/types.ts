@@ -69,7 +69,7 @@ export interface RepoInfo {
   progress?: ParseProgress;
   stocks: FileStock[];
   error?: string;
-  /** 解析模式：local = 浏览器端 isomorphic-git；backend = WebSocket 后端 */
+  /** 解析模式：local = 浏览器端 File System Access；backend = WebSocket 后端 */
   parseMode?: 'local' | 'backend';
   /** 本地解析模式的目录句柄（parseMode === 'local' 时存在，用于刷新） */
   dirHandle?: FileSystemDirectoryHandle;
@@ -104,11 +104,13 @@ export interface ProgressMessage {
   estimatedTimeRemaining?: number;
 }
 
-export interface PartialResultMessage {
-  type: 'partial';
+export interface PartialDeltaMessage {
+  type: 'partial_delta';
   repoId: string;
-  stocks: FileStock[];
-  latestCommit: CommitDiff;
+  /** 本批新增 commits（时间正序） */
+  commits: CommitDiff[];
+  /** 本批涉及路径的窗口起点基线子集 */
+  baselineLines?: Record<string, number>;
 }
 
 export interface CompleteMessage {
@@ -162,9 +164,19 @@ export interface CommitsUpdateMessage {
   repoName: string;
   commits: CommitDiff[];
   newHead: string;
+  /** 新增 commits 涉及路径的窗口起点基线子集 */
+  baselineLines?: Record<string, number>;
 }
 
-export type ServerMessage = ProgressMessage | PartialResultMessage | CompleteMessage | ErrorMessage | DiffDetailMessage | ParseStartedMessage | ParseStoppedMessage | CommitsUpdateMessage;
+export interface HistoryRewrittenMessage {
+  type: 'history_rewritten';
+  repoId: string;
+  repoName: string;
+  repoPath: string;
+  newHead: string;
+}
+
+export type ServerMessage = ProgressMessage | PartialDeltaMessage | CompleteMessage | ErrorMessage | DiffDetailMessage | ParseStartedMessage | ParseStoppedMessage | CommitsUpdateMessage | HistoryRewrittenMessage;
 
 export interface StartParseMessage {
   type: 'start_parse';

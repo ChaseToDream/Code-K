@@ -61,7 +61,16 @@ export function useRepo() {
     if (!repo) return;
 
     if (repo.parseMode === 'local') {
-      void refreshLocalRepo(repoId);
+      void refreshLocalRepo(repoId).then((ok) => {
+        if (!ok) {
+          dispatch({
+            type: 'SET_REPO_STATUS',
+            repoId,
+            status: 'error',
+            error: '本地仓库句柄已失效，请重新选择文件夹',
+          });
+        }
+      });
       return;
     }
 

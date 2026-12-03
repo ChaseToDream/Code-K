@@ -6,6 +6,11 @@ import { contextBridge, ipcRenderer } from 'electron'
  */
 
 export interface ElectronAPI {
+  /** 内嵌后端动态端口 */
+  backendPort: number
+  /** 内嵌后端访问 token（HTTP 走 X-CodeK-Token，WS 走 ?token=） */
+  backendToken: string
+
   // 对话框
   selectFolder: () => Promise<string | null>
 
@@ -22,7 +27,15 @@ export interface ElectronAPI {
   onMenuOpenRepo: (callback: (path: string) => void) => () => void
 }
 
+// 主进程在创建窗口前已注册该同步通道
+const backendInfo = ipcRenderer.sendSync('backend:getInfo') as
+  | { port?: number; token?: string }
+  | undefined
+
 const api: ElectronAPI = {
+  backendPort: typeof backendInfo?.port === 'number' ? backendInfo.port : 3001,
+  backendToken: typeof backendInfo?.token === 'string' ? backendInfo.token : '',
+
   /**
    * 打开文件夹选择对话框
    */

@@ -19,9 +19,6 @@ export default defineConfig({
           if (id.includes('node_modules/lightweight-charts')) {
             return 'vendor-charts'
           }
-          if (id.includes('node_modules/react-window')) {
-            return 'vendor-ui'
-          }
         },
       },
     },
@@ -29,9 +26,11 @@ export default defineConfig({
     minify: 'esbuild',
   },
   server: {
+    port: 5173,
+    strictPort: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:3001',
+        target: 'http://127.0.0.1:3001',
         changeOrigin: true,
       },
     },

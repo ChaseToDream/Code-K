@@ -1,8 +1,9 @@
-import { type ReactNode, useCallback, useMemo } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useRepo } from '../hooks/useRepo'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { useShortcuts } from '../hooks/useShortcuts'
+import { useAppContext } from '../hooks/useAppContext'
 import type { FileStock } from '../lib/types'
 import ShortcutsHelp from './ShortcutsHelp'
 
@@ -20,8 +21,9 @@ export default function Layout({ children }: LayoutProps) {
   const location = useLocation()
   const navigate = useNavigate()
   const isHome = location.pathname === '/'
-  const { activeRepo, repos, wsConnected } = useRepo()
+  const { activeRepo, repos, wsConnected, startParsing } = useRepo()
   const { reconnect } = useWebSocket()
+  const { state, dispatch } = useAppContext()
 
   const stocks = activeRepo?.stocks ?? EMPTY_STOCKS
   const repoName = activeRepo?.name || ''
@@ -71,6 +73,21 @@ export default function Layout({ children }: LayoutProps) {
     onSearch: handleSearch,
   })
 
+  // Electron 菜单“打开仓库...” → 全局接收，避免只有 Home 挂载时才能响应
+  useEffect(() => {
+    const api = (window as unknown as {
+      electron?: { onMenuOpenRepo?: (cb: (path: string) => void) => () => void }
+    }).electron
+    if (!api?.onMenuOpenRepo) return
+
+    return api.onMenuOpenRepo((repoPath) => {
+      if (!repoPath) return
+      const name = repoPath.split(/[\\/]/).pop() || repoPath
+      startParsing(repoPath, name)
+      navigate('/market')
+    })
+  }, [startParsing, navigate])
+
   return (
     <div className="h-full flex flex-col">
       {/* Ticker Tape Header */}
@@ -98,7 +115,7 @@ export default function Layout({ children }: LayoutProps) {
         <nav className="bg-ex-surface border-b border-ex-border px-6 py-3 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-6">
             <Link to="/" className="flex items-center gap-3 text-ex-heading no-underline hover:opacity-80 transition-opacity">
-              <span className="font-[Orbitron] text-lg font-bold tracking-wider glow-accent">Code-K</span>
+              <span className="font-display text-lg font-bold tracking-wider glow-accent">Code-K</span>
               <span className="text-xs text-ex-dim font-mono">代码交易所</span>
             </Link>
             <div className="h-5 w-px bg-ex-border" />
@@ -168,6 +185,19 @@ export default function Layout({ children }: LayoutProps) {
             </div>
           </div>
         </nav>
+      )}
+
+      {/* 全局错误提示（无 repoId 的 WebSocket/网络错误） */}
+      {state.globalError && (
+        <div className="bg-ex-red/10 border-b border-ex-red/30 px-6 py-2 flex items-center justify-between gap-4 shrink-0">
+          <span className="text-ex-red text-xs font-mono truncate">{state.globalError}</span>
+          <button
+            onClick={() => dispatch({ type: 'SET_GLOBAL_ERROR', error: null })}
+            className="text-ex-red/70 hover:text-ex-red text-xs font-mono px-2 py-0.5 border border-ex-red/30 rounded cursor-pointer shrink-0"
+          >
+            关闭
+          </button>
+        </div>
       )}
 
       {/* Main Content */}

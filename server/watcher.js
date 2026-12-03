@@ -1,15 +1,18 @@
+import { watch } from 'node:fs'
+import { join } from 'node:path'
 import { runGit } from './git-utils.js'
 import { parseNumstatLine, parseNumstat } from './lib/numstat-parser.js'
 import { createTaggedLogger } from './lib/logger.js'
-import { applyCommitsToStocks } from './services/parser.js'
+import { applyCommitsToStocks, pickBaselineLines } from '../shared/stock-builder.js'
 import { loadCache, saveCache } from './services/cache.js'
 
 const logger = createTaggedLogger('Watcher')
 
-// 轮询间隔（毫秒）
-const POLL_INTERVAL = 5000
+// 轮询兜底间隔（毫秒）；文件事件正常时由 fs.watch 即时触发
+const POLL_INTERVAL = 30_000
+const DEBOUNCE_MS = 300
 
-// 活跃的监视任务: repoId -> { repoPath, repoName, lastHead, intervalId, clients: Set<ws> }
+// 活跃的监视任务: repoId -> { repoPath, repoName, lastHead, intervalId, clients, fsWatchers, checking, debounceTimer }
 const activeWatchers = new Map()
 
 /**
@@ -17,7 +20,7 @@ const activeWatchers = new Map()
  */
 async function getHeadCommit(repoPath) {
   try {
-    const output = await runGit(repoPath, ['rev-parse', 'HEAD'])
+    const output = await runGit(repoPath, ['rev-parse', 'HEAD'], { timeoutMs: 10_000, maxBuffer: 1024 * 1024 })
     return output.trim()
   } catch {
     return null
@@ -115,6 +118,44 @@ async function getNewCommits(repoPath, lastKnownHead) {
   }
 }
 
+/** 广播消息给仍处于 OPEN 的客户端 */
+function broadcast(watcher, payload) {
+  const message = JSON.stringify(payload)
+  for (const client of watcher.clients) {
+    if (client.readyState === 1) { // WebSocket.OPEN
+      client.send(message)
+    }
+  }
+}
+
+/** 监听 .git 关键文件；失败时静默降级为轮询 */
+function setupFsWatchers(repoId, watcher) {
+  const paths = [
+    join(watcher.repoPath, '.git', 'HEAD'),
+    join(watcher.repoPath, '.git', 'refs', 'heads'),
+    join(watcher.repoPath, '.git', 'packed-refs'),
+  ]
+
+  for (const path of paths) {
+    try {
+      const fsWatcher = watch(path, { persistent: false }, () => {
+        if (watcher.debounceTimer) clearTimeout(watcher.debounceTimer)
+        watcher.debounceTimer = setTimeout(() => {
+          watcher.debounceTimer = null
+          void checkForUpdates(repoId)
+        }, DEBOUNCE_MS)
+      })
+      fsWatcher.on('error', () => {
+        // 文件被删除/权限变化时停止该 watcher，轮询仍会兜底
+        try { fsWatcher.close() } catch { /* ignore */ }
+      })
+      watcher.fsWatchers.push(fsWatcher)
+    } catch {
+      // 路径不存在或不支持监听，忽略
+    }
+  }
+}
+
 /**
  * 开始监视仓库
  */
@@ -124,14 +165,14 @@ export async function startWatching(repoId, repoPath, repoName, ws) {
   if (watcher) {
     // 已有监视任务，只需添加客户端
     watcher.clients.add(ws)
-    console.log(`[Watcher] Client added to existing watcher for ${repoName}`)
+    logger.info('client added to existing watcher', { repoName, clients: watcher.clients.size })
     return
   }
 
   // 获取当前 HEAD
   const head = await getHeadCommit(repoPath)
   if (!head) {
-    console.error(`[Watcher] Failed to get HEAD for ${repoName}`)
+    logger.error('failed to get HEAD', { repoName })
     return
   }
 
@@ -141,16 +182,25 @@ export async function startWatching(repoId, repoPath, repoName, ws) {
     repoName,
     lastHead: head,
     clients: new Set([ws]),
-    intervalId: null
+    intervalId: null,
+    fsWatchers: [],
+    checking: false,
+    debounceTimer: null,
   }
 
-  // 启动轮询
-  watcher.intervalId = setInterval(async () => {
-    await checkForUpdates(repoId)
+  setupFsWatchers(repoId, watcher)
+
+  // 轮询兜底（文件事件丢失、平台差异时仍可发现更新）
+  watcher.intervalId = setInterval(() => {
+    void checkForUpdates(repoId)
   }, POLL_INTERVAL)
 
   activeWatchers.set(repoId, watcher)
-  console.log(`[Watcher] Started watching ${repoName} (HEAD: ${head.slice(0, 8)})`)
+  logger.info('started watching', {
+    repoName,
+    head: head.slice(0, 8),
+    fsWatchers: watcher.fsWatchers.length,
+  })
 }
 
 /**
@@ -160,13 +210,17 @@ export function stopWatching(ws) {
   for (const [repoId, watcher] of activeWatchers) {
     if (watcher.clients.has(ws)) {
       watcher.clients.delete(ws)
-      console.log(`[Watcher] Client removed from ${watcher.repoName}`)
+      logger.info('client removed', { repoName: watcher.repoName, clients: watcher.clients.size })
 
-      // 如果没有客户端了，停止轮询
+      // 如果没有客户端了，停止轮询与文件监听
       if (watcher.clients.size === 0) {
         clearInterval(watcher.intervalId)
+        if (watcher.debounceTimer) clearTimeout(watcher.debounceTimer)
+        for (const fsWatcher of watcher.fsWatchers) {
+          try { fsWatcher.close() } catch { /* ignore */ }
+        }
         activeWatchers.delete(repoId)
-        console.log(`[Watcher] Stopped watching ${watcher.repoName} (no clients)`)
+        logger.info('stopped watching (no clients)', { repoName: watcher.repoName })
       }
     }
   }
@@ -177,8 +231,9 @@ export function stopWatching(ws) {
  */
 async function checkForUpdates(repoId) {
   const watcher = activeWatchers.get(repoId)
-  if (!watcher) return
+  if (!watcher || watcher.checking) return
 
+  watcher.checking = true
   const { repoPath, repoName, lastHead } = watcher
 
   try {
@@ -187,12 +242,41 @@ async function checkForUpdates(repoId) {
       return // 没有变化
     }
 
-    console.log(`[Watcher] New commits detected in ${repoName}: ${lastHead.slice(0, 8)} -> ${currentHead.slice(0, 8)}`)
+    logger.info('new commits detected', {
+      repoName,
+      from: lastHead.slice(0, 8),
+      to: currentHead.slice(0, 8),
+    })
+
+    // 历史重写（reset / rebase / amend）检测：lastHead 不再是 currentHead 的祖先
+    let mergeBase = ''
+    try {
+      mergeBase = (await runGit(
+        repoPath,
+        ['merge-base', lastHead, currentHead],
+        { timeoutMs: 10_000, maxBuffer: 1024 * 1024 },
+      )).trim()
+    } catch {
+      mergeBase = ''
+    }
+
+    if (mergeBase !== lastHead) {
+      watcher.lastHead = currentHead
+      logger.warn('history rewritten, requesting full re-parse', { repoName })
+      broadcast(watcher, {
+        type: 'history_rewritten',
+        repoId,
+        repoName,
+        repoPath,
+        newHead: currentHead,
+      })
+      return
+    }
 
     // 获取新增的 commits（使用 --first-parent 保持与初始解析一致）
     const newCommits = await getNewCommits(repoPath, lastHead)
     if (newCommits.length === 0) {
-      // 可能是 reset 或其他操作，直接更新 HEAD
+      // 空提交或过滤后的空集合，直接推进 HEAD
       watcher.lastHead = currentHead
       return
     }
@@ -209,29 +293,35 @@ async function checkForUpdates(repoId) {
     // 更新 lastHead
     watcher.lastHead = currentHead
 
-    // 推送给所有客户端
-    const message = JSON.stringify({
+    // 读取缓存中的基线，用于增量合并与推送给前端做新文件的 open 修正
+    let cached = null
+    try {
+      cached = await loadCache(repoId)
+    } catch (cacheErr) {
+      logger.error('failed to read cache', { repoName, error: cacheErr.message })
+    }
+
+    // 推送给所有客户端（附带本批路径的基线子集）
+    broadcast(watcher, {
       type: 'commits_update',
       repoId,
       repoName,
       commits: commitDiffs,
-      newHead: currentHead
+      newHead: currentHead,
+      baselineLines: cached ? pickBaselineLines(commitDiffs, cached.baselineLines) : undefined,
     })
 
-    for (const client of watcher.clients) {
-      if (client.readyState === 1) { // WebSocket.OPEN
-        client.send(message)
-      }
-    }
-
-    console.log(`[Watcher] Pushed ${commitDiffs.length} new commits to ${watcher.clients.size} client(s)`)
+    logger.info('pushed new commits', {
+      repoName,
+      commits: commitDiffs.length,
+      clients: watcher.clients.size,
+    })
 
     // 同步磁盘缓存：合并增量 commits 并推进 lastHead，避免下次 start_parse 缓存失效全量重解析
     try {
-      const cached = loadCache(repoId)
       if (cached && Array.isArray(cached.stocks)) {
-        const updatedStocks = applyCommitsToStocks(cached.stocks, commitDiffs, repoId)
-        saveCache(repoId, {
+        const updatedStocks = applyCommitsToStocks(cached.stocks, commitDiffs, repoId, cached.baselineLines)
+        await saveCache(repoId, {
           ...cached,
           lastHead: currentHead,
           stocks: updatedStocks,
@@ -239,11 +329,13 @@ async function checkForUpdates(repoId) {
         })
       }
     } catch (cacheErr) {
-      console.error(`[Watcher] Failed to update cache for ${repoName}:`, cacheErr.message)
+      logger.error('failed to update cache', { repoName, error: cacheErr.message })
     }
 
   } catch (error) {
-    console.error(`[Watcher] Error checking updates for ${repoName}:`, error.message)
+    logger.error('failed to check updates', { repoName, error: error.message })
+  } finally {
+    watcher.checking = false
   }
 }
 
@@ -251,9 +343,13 @@ async function checkForUpdates(repoId) {
  * 清理所有监视任务
  */
 export function cleanupAllWatchers() {
-  for (const [repoId, watcher] of activeWatchers) {
+  for (const watcher of activeWatchers.values()) {
     clearInterval(watcher.intervalId)
-    console.log(`[Watcher] Cleaned up watcher for ${watcher.repoName}`)
+    if (watcher.debounceTimer) clearTimeout(watcher.debounceTimer)
+    for (const fsWatcher of watcher.fsWatchers) {
+      try { fsWatcher.close() } catch { /* ignore */ }
+    }
+    logger.info('cleaned up watcher', { repoName: watcher.repoName })
   }
   activeWatchers.clear()
 }

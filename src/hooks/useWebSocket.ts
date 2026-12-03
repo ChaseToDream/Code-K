@@ -1,19 +1,10 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { useAppContext } from './useAppContext';
 import { normalizeStocksCandles } from '../lib/kline-data';
+import { getBackendWsUrl } from '../lib/backend';
 import type { ServerMessage, StartParseMessage, StopParseMessage, RequestDiffDetail, DiffDetailMessage } from '../lib/types';
 
-/**
- * 获取 WebSocket 连接地址
- * Electron 环境下使用 localhost，浏览器环境使用当前 hostname
- */
-const getWsUrl = () => {
-  const isElectron = typeof window !== 'undefined' && !!(window as unknown as Record<string, unknown>).electron
-  const host = isElectron ? 'localhost' : window.location.hostname
-  return `ws://${host}:3001`
-}
-
-const WS_URL = getWsUrl();
+const WS_URL = getBackendWsUrl();
 const RECONNECT_DELAY = 3000;
 const MAX_RECONNECT_ATTEMPTS = 10;
 
@@ -173,11 +164,12 @@ export function useWebSocket() {
           });
           break;
 
-        case 'partial':
+        case 'partial_delta':
           dispatchRef.current({
-            type: 'UPDATE_REPO_STOCKS',
+            type: 'APPEND_REPO_COMMITS',
             repoId: message.repoId,
-            stocks: normalizeStocksCandles(message.stocks),
+            commits: message.commits,
+            baselineLines: message.baselineLines,
           });
           break;
 
@@ -196,6 +188,12 @@ export function useWebSocket() {
           break;
 
         case 'parse_started':
+          // 增量协议下必须清空旧数据，避免重连/重解析后 delta 追加导致重复蜡烛
+          dispatchRef.current({
+            type: 'UPDATE_REPO_STOCKS',
+            repoId: message.repoId,
+            stocks: [],
+          });
           dispatchRef.current({
             type: 'SET_REPO_STATUS',
             repoId: message.repoId,
@@ -221,6 +219,9 @@ export function useWebSocket() {
               status: 'error',
               error: message.message,
             });
+          } else {
+            // 无 repoId 的错误（鉴权/协议等）需要全局可见，不能只落 console
+            dispatchRef.current({ type: 'SET_GLOBAL_ERROR', error: message.message });
           }
           console.error('[WebSocket] Server error:', message.message);
           break;
@@ -234,8 +235,26 @@ export function useWebSocket() {
             type: 'APPEND_REPO_COMMITS',
             repoId: message.repoId,
             commits: message.commits,
+            baselineLines: message.baselineLines,
           });
           console.log(`[WebSocket] Applied ${message.commits.length} new commits to ${message.repoName}`);
+          break;
+
+        case 'history_rewritten':
+          // 历史被 reset/rebase/amend：服务端已推进 lastHead，客户端自动触发一次全量重解析
+          console.warn('[WebSocket] History rewritten, re-parsing', message.repoName);
+          dispatchRef.current({
+            type: 'SET_REPO_STATUS',
+            repoId: message.repoId,
+            status: 'parsing',
+          });
+          if (wsInstance?.readyState === WebSocket.OPEN) {
+            wsInstance.send(JSON.stringify({
+              type: 'start_parse',
+              repoPath: message.repoPath,
+              repoName: message.repoName,
+            } satisfies StartParseMessage));
+          }
           break;
       }
     };
@@ -268,6 +287,10 @@ export function useWebSocket() {
       wsInstance.send(JSON.stringify(message));
     } else {
       console.error('[WebSocket] Not connected');
+      dispatchRef.current({
+        type: 'SET_GLOBAL_ERROR',
+        error: 'WebSocket 未连接，无法启动解析；请确认后端服务已启动后重试',
+      });
     }
   }, []);
 
