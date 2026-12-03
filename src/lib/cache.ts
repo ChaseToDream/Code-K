@@ -8,7 +8,7 @@ const STORE_NAME = 'repos'
  * 缓存数据结构版本。当 K 线数据语义发生不兼容变更（如影线 high/low 计算方式改变）时递增，
  * 旧版本缓存会被自动视为未命中，触发重新解析，避免展示陈旧数据。
  */
-export const CACHE_SCHEMA_VERSION = 3
+export const CACHE_SCHEMA_VERSION = 4
 
 interface CachedRepo {
   id: string
@@ -18,6 +18,10 @@ interface CachedRepo {
   commits: CommitDiff[]
   timestamp: number
   commitCount: number
+  /** 解析时仓库 HEAD；打开缓存前需与当前 HEAD 比对，避免展示过期数据 */
+  headOid?: string
+  /** 解析范围（最大 commit 数），范围变化时缓存不应复用 */
+  maxCommits?: number
   /** 数据结构版本，缺失或与 CACHE_SCHEMA_VERSION 不一致时缓存失效 */
   schemaVersion?: number
 }

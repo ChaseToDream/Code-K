@@ -17,7 +17,7 @@ const activeWatchers = new Map()
  */
 async function getHeadCommit(repoPath) {
   try {
-    const output = await runGit(repoPath, ['rev-parse', 'HEAD'])
+    const output = await runGit(repoPath, ['rev-parse', 'HEAD'], { timeoutMs: 10_000, maxBuffer: 1024 * 1024 })
     return output.trim()
   } catch {
     return null

@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useMemo } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useRepo } from '../hooks/useRepo'
 import { useWebSocket } from '../hooks/useWebSocket'
@@ -20,7 +20,7 @@ export default function Layout({ children }: LayoutProps) {
   const location = useLocation()
   const navigate = useNavigate()
   const isHome = location.pathname === '/'
-  const { activeRepo, repos, wsConnected } = useRepo()
+  const { activeRepo, repos, wsConnected, startParsing } = useRepo()
   const { reconnect } = useWebSocket()
 
   const stocks = activeRepo?.stocks ?? EMPTY_STOCKS
@@ -70,6 +70,21 @@ export default function Layout({ children }: LayoutProps) {
     onEscape: handleEscape,
     onSearch: handleSearch,
   })
+
+  // Electron 菜单“打开仓库...” → 全局接收，避免只有 Home 挂载时才能响应
+  useEffect(() => {
+    const api = (window as unknown as {
+      electron?: { onMenuOpenRepo?: (cb: (path: string) => void) => () => void }
+    }).electron
+    if (!api?.onMenuOpenRepo) return
+
+    return api.onMenuOpenRepo((repoPath) => {
+      if (!repoPath) return
+      const name = repoPath.split(/[\\/]/).pop() || repoPath
+      startParsing(repoPath, name)
+      navigate('/market')
+    })
+  }, [startParsing, navigate])
 
   return (
     <div className="h-full flex flex-col">

@@ -17,15 +17,49 @@ import { runGit } from '../git-utils.js'
 import { parseNumstatLine } from '../lib/numstat-parser.js'
 import { validateRepoPathForWS } from '../ws-handler.js'
 
+/** 单个文件在线对比上限（字节），超过时不读取全文，避免瞬时内存膨胀 */
+const MAX_DIFF_FILE_BYTES = 2 * 1024 * 1024
+const MAX_FILE_PATH_LENGTH = 4096
+const DIFF_GIT_OPTIONS = { timeoutMs: 30_000, maxBuffer: 8 * 1024 * 1024 }
+
 /**
- * 获取指定 commit 中某个文件的内容
- * @returns {Promise<string|null>} 文件内容；该 revision 下文件不存在时返回 null
+ * 获取指定 revision 下文件的大小
+ * @returns {Promise<number|null>} 字节数；文件不存在或无法读取时返回 null
  */
-async function getFileContent(repoPath, ref, filePath) {
+async function getBlobSize(repoPath, ref, filePath) {
   try {
-    return await runGit(repoPath, ['show', `${ref}:${filePath}`])
+    const output = await runGit(
+      repoPath,
+      ['cat-file', '-s', `${ref}:${filePath}`],
+      { timeoutMs: 10_000, maxBuffer: 1024 * 1024 },
+    )
+    const size = Number.parseInt(output.trim(), 10)
+    return Number.isFinite(size) ? size : null
   } catch {
     return null
+  }
+}
+
+/**
+ * 获取指定 commit 中某个文件的内容
+ * @returns {Promise<{ text: string|null, tooLarge: boolean }>}
+ *   text 为 null 且 tooLarge=false 表示该 revision 下文件不存在
+ */
+async function getFileContent(repoPath, ref, filePath) {
+  const size = await getBlobSize(repoPath, ref, filePath)
+  if (size !== null && size > MAX_DIFF_FILE_BYTES) {
+    return { text: null, tooLarge: true }
+  }
+
+  try {
+    const text = await runGit(
+      repoPath,
+      ['show', `${ref}:${filePath}`],
+      { ...DIFF_GIT_OPTIONS, maxBuffer: MAX_DIFF_FILE_BYTES + 1024 * 1024 },
+    )
+    return { text, tooLarge: false }
+  } catch {
+    return { text: null, tooLarge: false }
   }
 }
 
@@ -34,9 +68,11 @@ async function getFileContent(repoPath, ref, filePath) {
  * @returns {Promise<{additions: number, deletions: number, isBinary: boolean, renamedFrom?: string}>}
  */
 async function getNumstat(repoPath, commitHash, filePath) {
-  const output = await runGit(repoPath, [
-    'show', '--numstat', '--format=', commitHash, '--', filePath,
-  ])
+  const output = await runGit(
+    repoPath,
+    ['show', '--numstat', '--format=', commitHash, '--', filePath],
+    DIFF_GIT_OPTIONS,
+  )
   for (const line of output.split('\n')) {
     const parsed = parseNumstatLine(line)
     if (parsed) return parsed
@@ -73,7 +109,12 @@ export async function handleRequestDiff(ws, message) {
     if (!commitHash || typeof commitHash !== 'string' || !/^[0-9a-f]{4,40}$/i.test(commitHash)) {
       return reply({ error: '无效的 commitHash' })
     }
-    if (!filePath || typeof filePath !== 'string' || filePath.includes('\0')) {
+    if (
+      !filePath ||
+      typeof filePath !== 'string' ||
+      filePath.includes('\0') ||
+      filePath.length > MAX_FILE_PATH_LENGTH
+    ) {
       return reply({ error: '无效的 filePath' })
     }
 
@@ -90,14 +131,21 @@ export async function handleRequestDiff(ws, message) {
     }
 
     // 新内容：本 commit 下的文件内容（文件被删除时不存在 -> null）
-    const newContent = await getFileContent(repoPath, commitHash, filePath)
+    const newResult = await getFileContent(repoPath, commitHash, filePath)
+    if (newResult.tooLarge) {
+      return reply({ error: `文件超过 ${MAX_DIFF_FILE_BYTES / 1024 / 1024}MB，无法在线对比` })
+    }
+
     // 父内容：父 commit 下的文件内容（文件新增或根 commit 时不存在 -> null）
     // 重命名场景下父内容位于旧路径
-    const oldContent = await getFileContent(repoPath, `${commitHash}^`, stat.renamedFrom || filePath)
+    const oldResult = await getFileContent(repoPath, `${commitHash}^`, stat.renamedFrom || filePath)
+    if (oldResult.tooLarge) {
+      return reply({ error: `文件超过 ${MAX_DIFF_FILE_BYTES / 1024 / 1024}MB，无法在线对比` })
+    }
 
     reply({
-      oldContent,
-      newContent,
+      oldContent: oldResult.text,
+      newContent: newResult.text,
       additions: stat.additions,
       deletions: stat.deletions,
     })

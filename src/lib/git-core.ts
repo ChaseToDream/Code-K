@@ -1,4 +1,4 @@
-// isomorphic-git 类型参考，实际使用自定义 FS 适配器
+// 自研 Git 对象读取（File System Access 适配器 + loose object 解析）
 import type { CommitDiff, CommitInfo, FileChange, ParseProgress } from './types'
 
 type ProgressCallback = (progress: ParseProgress) => void
@@ -418,7 +418,7 @@ async function getCachedBlob(
   }
 }
 
-async function resolveHeadOid(fs: WebFsAdapter): Promise<string> {
+export async function resolveHeadOid(fs: WebFsAdapter): Promise<string> {
   const headContent = await fs.promises.readFile('.git/HEAD', { encoding: 'utf8' }) as string
   const trimmed = headContent.trim()
 

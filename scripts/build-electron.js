@@ -1,6 +1,7 @@
 import esbuild from 'esbuild'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { writeFileSync } from 'node:fs'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -39,30 +40,6 @@ const preloadConfig = {
   external: ['electron'],
 }
 
-/** logger 打包配置 */
-const loggerConfig = {
-  entryPoints: [join(projectRoot, 'electron', 'logger.ts')],
-  bundle: true,
-  platform: 'node',
-  target: 'node20',
-  outfile: join(electronOutDir, 'logger.js'),
-  format: 'esm',
-  external: ['electron'],
-  sourcemap: true,
-}
-
-/** updater 打包配置 */
-const updaterConfig = {
-  entryPoints: [join(projectRoot, 'electron', 'updater.ts')],
-  bundle: true,
-  platform: 'node',
-  target: 'node20',
-  outfile: join(electronOutDir, 'updater.js'),
-  format: 'esm',
-  external: ['electron'],
-  sourcemap: true,
-}
-
 // ==================== Server 构建 ====================
 
 /** 后端服务打包 - 打包成单文件，避免携带 node_modules */
@@ -73,15 +50,28 @@ const serverConfig = {
   target: 'node20',
   outfile: join(serverOutDir, 'index.js'),
   format: 'esm',
-  // ws 是原生 C++ 模块，不能被 esbuild 打包，需要外部提供
-  external: ['ws'],
+  // ws 为纯 JS，可打包；其可选原生加速模块保持 external
+  external: ['bufferutil', 'utf-8-validate'],
+  // esbuild 打包 CJS 依赖（ws）后仍会出现动态 require，ESM 下需注入 createRequire
+  banner: {
+    js: "import { createRequire as __codekCreateRequire } from 'node:module'; const require = __codekCreateRequire(import.meta.url);",
+  },
   sourcemap: true,
   // 排除测试文件
   ignoreAnnotations: true,
 }
 
-const electronConfigs = [mainConfig, preloadConfig, loggerConfig, updaterConfig]
+const electronConfigs = [mainConfig, preloadConfig]
 const allConfigs = [...electronConfigs, serverConfig]
 
 await Promise.all(allConfigs.map(c => esbuild.build(c)))
+
+// 后端以 ESM 输出；打包后服务器目录不在项目 package.json 的 type=module 作用域内，
+// 必须显式放置 package.json，否则 Node 会按 CommonJS 解析并报 "Cannot use import statement outside a module"。
+writeFileSync(
+  join(serverOutDir, 'package.json'),
+  JSON.stringify({ type: 'module', private: true }, null, 2),
+  'utf-8',
+)
+
 console.log('Electron + Server build complete.')

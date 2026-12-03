@@ -7,8 +7,13 @@ node_modules
 dist
 dist-ssr
 electron/out
+server-out
 release
 *.local
+
+# ==================== Runtime Data ====================
+server/cache
+.trae-html-share-packages
 
 # ==================== Logs ====================
 logs

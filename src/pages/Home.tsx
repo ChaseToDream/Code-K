@@ -2,6 +2,7 @@ import { useCallback, useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useRepo } from '../hooks/useRepo'
 import { useLocalParser } from '../hooks/useLocalParser'
+import { backendFetch } from '../lib/backend'
 
 export default function Home() {
   const navigate = useNavigate()
@@ -20,7 +21,7 @@ export default function Home() {
 
     const fetchRepos = async () => {
       try {
-        const r = await fetch('/api/discover')
+        const r = await backendFetch('/api/discover')
         const data = await r.json()
         if (!cancelled) {
           setRepos(data.repos || [])
@@ -48,7 +49,7 @@ export default function Home() {
       setError(null)
       setVerifying(true)
       try {
-        const res = await fetch(`/api/log?path=${encodeURIComponent(repoPath)}&limit=1`)
+        const res = await backendFetch(`/api/log?path=${encodeURIComponent(repoPath)}&limit=1`)
         if (!res.ok) {
           const d = await res.json()
           throw new Error(d.error || '连接失败')
@@ -95,7 +96,7 @@ export default function Home() {
         setSelectedFolder(name)
 
         // 通过后端 API 验证并解析
-        const res = await fetch(`/api/log?path=${encodeURIComponent(folderPath)}&limit=1`)
+        const res = await backendFetch(`/api/log?path=${encodeURIComponent(folderPath)}&limit=1`)
         if (!res.ok) {
           const d = await res.json()
           throw new Error(d.error || '不是有效的 Git 仓库')

@@ -11,7 +11,7 @@ import { runGit } from '../git-utils.js'
  * 旧版本缓存会被自动视为未命中，触发重新解析，避免展示陈旧数据。
  * 需与前端 src/lib/cache.ts 的 CACHE_SCHEMA_VERSION 保持一致。
  */
-export const CACHE_SCHEMA_VERSION = 3
+export const CACHE_SCHEMA_VERSION = 4
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const CACHE_DIR = join(__dirname, '..', 'cache')
@@ -35,7 +35,7 @@ function getCachePath(repoId) {
  */
 export async function getHeadCommit(repoPath) {
   try {
-    const output = await runGit(repoPath, ['rev-parse', 'HEAD'])
+    const output = await runGit(repoPath, ['rev-parse', 'HEAD'], { timeoutMs: 10_000, maxBuffer: 1024 * 1024 })
     return output.trim()
   } catch {
     return null
@@ -45,7 +45,7 @@ export async function getHeadCommit(repoPath) {
 /**
  * 读取缓存
  * @param {string} repoId
- * @returns {{repoName: string, repoPath: string, lastHead: string|null, stocks: any[], commitCount: number, timestamp: number, schemaVersion?: number}|null} 缓存数据或 null
+ * @returns {{repoName: string, repoPath: string, lastHead: string|null, maxCommits?: number, stocks: any[], commitCount: number, timestamp: number, schemaVersion?: number}|null} 缓存数据或 null
  */
 export function loadCache(repoId) {
   const cachePath = getCachePath(repoId)
@@ -75,7 +75,7 @@ export function loadCache(repoId) {
 /**
  * 写入缓存
  * @param {string} repoId
- * @param {{repoName: string, repoPath: string, lastHead: string|null, stocks: any[], commitCount: number}} data
+ * @param {{repoName: string, repoPath: string, lastHead: string|null, maxCommits?: number, stocks: any[], commitCount: number}} data
  */
 export function saveCache(repoId, data) {
   const cachePath = getCachePath(repoId)
