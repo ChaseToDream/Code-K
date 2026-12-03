@@ -8,6 +8,9 @@ import { readFile, writeFile, rename, unlink, readdir, stat } from 'node:fs/prom
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runGit } from '../git-utils.js'
+import { createTaggedLogger } from '../lib/logger.js'
+
+const logger = createTaggedLogger('Cache')
 
 /**
  * 缓存数据结构版本。当 K 线数据语义发生不兼容变更（如影线 high/low 计算方式改变）时递增，
@@ -66,9 +69,11 @@ export async function loadCache(repoId) {
 
     // schemaVersion 不匹配时视为未命中，触发上层重新解析
     if (data.schemaVersion !== CACHE_SCHEMA_VERSION) {
-      console.warn(
-        `[Cache] schemaVersion mismatch for ${repoId} (cached=${data.schemaVersion}, expected=${CACHE_SCHEMA_VERSION}), invalidating`
-      )
+      logger.warn('schemaVersion mismatch, invalidating', {
+        repoId,
+        cached: data.schemaVersion,
+        expected: CACHE_SCHEMA_VERSION,
+      })
       await unlink(cachePath).catch(() => {})
       return null
     }
@@ -102,10 +107,15 @@ export async function saveCache(repoId, data) {
       await unlink(cachePath).catch(() => {})
       await rename(tempPath, cachePath)
     }
-    console.log(`[Cache] Saved: ${repoId} (${data.commitCount} commits, ${data.stocks.length} stocks)`)
+    logger.info('saved', {
+      repoId,
+      commits: data.commitCount,
+      stocks: data.stocks.length,
+      bytes: payload.length,
+    })
   } catch (err) {
     await unlink(tempPath).catch(() => {})
-    console.error(`[Cache] Failed to save ${repoId}:`, err.message)
+    logger.error('failed to save', { repoId, error: err.message })
   }
 }
 
@@ -117,7 +127,7 @@ export async function deleteCache(repoId) {
   const cachePath = getCachePath(repoId)
   try {
     await unlink(cachePath)
-    console.log(`[Cache] Deleted: ${repoId}`)
+    logger.info('deleted', { repoId })
     return true
   } catch {
     return false
@@ -138,7 +148,7 @@ export async function clearAllCache() {
         count++
       }
     }
-    console.log(`[Cache] Cleared ${count} cache files`)
+    logger.info('cleared all', { count })
     return count
   } catch {
     return 0

@@ -219,6 +219,9 @@ export function useWebSocket() {
               status: 'error',
               error: message.message,
             });
+          } else {
+            // 无 repoId 的错误（鉴权/协议等）需要全局可见，不能只落 console
+            dispatchRef.current({ type: 'SET_GLOBAL_ERROR', error: message.message });
           }
           console.error('[WebSocket] Server error:', message.message);
           break;
@@ -284,6 +287,10 @@ export function useWebSocket() {
       wsInstance.send(JSON.stringify(message));
     } else {
       console.error('[WebSocket] Not connected');
+      dispatchRef.current({
+        type: 'SET_GLOBAL_ERROR',
+        error: 'WebSocket 未连接，无法启动解析；请确认后端服务已启动后重试',
+      });
     }
   }, []);
 

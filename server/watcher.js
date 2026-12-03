@@ -165,14 +165,14 @@ export async function startWatching(repoId, repoPath, repoName, ws) {
   if (watcher) {
     // 已有监视任务，只需添加客户端
     watcher.clients.add(ws)
-    console.log(`[Watcher] Client added to existing watcher for ${repoName}`)
+    logger.info('client added to existing watcher', { repoName, clients: watcher.clients.size })
     return
   }
 
   // 获取当前 HEAD
   const head = await getHeadCommit(repoPath)
   if (!head) {
-    console.error(`[Watcher] Failed to get HEAD for ${repoName}`)
+    logger.error('failed to get HEAD', { repoName })
     return
   }
 
@@ -196,7 +196,11 @@ export async function startWatching(repoId, repoPath, repoName, ws) {
   }, POLL_INTERVAL)
 
   activeWatchers.set(repoId, watcher)
-  console.log(`[Watcher] Started watching ${repoName} (HEAD: ${head.slice(0, 8)}, fsWatchers: ${watcher.fsWatchers.length})`)
+  logger.info('started watching', {
+    repoName,
+    head: head.slice(0, 8),
+    fsWatchers: watcher.fsWatchers.length,
+  })
 }
 
 /**
@@ -206,7 +210,7 @@ export function stopWatching(ws) {
   for (const [repoId, watcher] of activeWatchers) {
     if (watcher.clients.has(ws)) {
       watcher.clients.delete(ws)
-      console.log(`[Watcher] Client removed from ${watcher.repoName}`)
+      logger.info('client removed', { repoName: watcher.repoName, clients: watcher.clients.size })
 
       // 如果没有客户端了，停止轮询与文件监听
       if (watcher.clients.size === 0) {
@@ -216,7 +220,7 @@ export function stopWatching(ws) {
           try { fsWatcher.close() } catch { /* ignore */ }
         }
         activeWatchers.delete(repoId)
-        console.log(`[Watcher] Stopped watching ${watcher.repoName} (no clients)`)
+        logger.info('stopped watching (no clients)', { repoName: watcher.repoName })
       }
     }
   }
@@ -238,7 +242,11 @@ async function checkForUpdates(repoId) {
       return // 没有变化
     }
 
-    console.log(`[Watcher] New commits detected in ${repoName}: ${lastHead.slice(0, 8)} -> ${currentHead.slice(0, 8)}`)
+    logger.info('new commits detected', {
+      repoName,
+      from: lastHead.slice(0, 8),
+      to: currentHead.slice(0, 8),
+    })
 
     // 历史重写（reset / rebase / amend）检测：lastHead 不再是 currentHead 的祖先
     let mergeBase = ''
@@ -254,7 +262,7 @@ async function checkForUpdates(repoId) {
 
     if (mergeBase !== lastHead) {
       watcher.lastHead = currentHead
-      console.warn(`[Watcher] History rewritten for ${repoName}, requesting full re-parse`)
+      logger.warn('history rewritten, requesting full re-parse', { repoName })
       broadcast(watcher, {
         type: 'history_rewritten',
         repoId,
@@ -290,7 +298,7 @@ async function checkForUpdates(repoId) {
     try {
       cached = await loadCache(repoId)
     } catch (cacheErr) {
-      console.error(`[Watcher] Failed to read cache for ${repoName}:`, cacheErr.message)
+      logger.error('failed to read cache', { repoName, error: cacheErr.message })
     }
 
     // 推送给所有客户端（附带本批路径的基线子集）
@@ -303,7 +311,11 @@ async function checkForUpdates(repoId) {
       baselineLines: cached ? pickBaselineLines(commitDiffs, cached.baselineLines) : undefined,
     })
 
-    console.log(`[Watcher] Pushed ${commitDiffs.length} new commits to ${watcher.clients.size} client(s)`)
+    logger.info('pushed new commits', {
+      repoName,
+      commits: commitDiffs.length,
+      clients: watcher.clients.size,
+    })
 
     // 同步磁盘缓存：合并增量 commits 并推进 lastHead，避免下次 start_parse 缓存失效全量重解析
     try {
@@ -317,11 +329,11 @@ async function checkForUpdates(repoId) {
         })
       }
     } catch (cacheErr) {
-      console.error(`[Watcher] Failed to update cache for ${repoName}:`, cacheErr.message)
+      logger.error('failed to update cache', { repoName, error: cacheErr.message })
     }
 
   } catch (error) {
-    console.error(`[Watcher] Error checking updates for ${repoName}:`, error.message)
+    logger.error('failed to check updates', { repoName, error: error.message })
   } finally {
     watcher.checking = false
   }
@@ -337,7 +349,7 @@ export function cleanupAllWatchers() {
     for (const fsWatcher of watcher.fsWatchers) {
       try { fsWatcher.close() } catch { /* ignore */ }
     }
-    console.log(`[Watcher] Cleaned up watcher for ${watcher.repoName}`)
+    logger.info('cleaned up watcher', { repoName: watcher.repoName })
   }
   activeWatchers.clear()
 }

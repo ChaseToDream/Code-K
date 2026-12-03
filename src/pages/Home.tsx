@@ -13,6 +13,7 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null)
   const [backendError, setBackendError] = useState<string | null>(null)
   const [repoSearch, setRepoSearch] = useState('')
+  const [manualPath, setManualPath] = useState('')
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null)
   const [repos, setRepos] = useState<Array<{ path: string; name: string }>>([])
 
@@ -109,8 +110,8 @@ export default function Home() {
         return
       }
 
-      // 浏览器环境使用 File System Access API
-      const dirHandle = await (window as unknown as { showDirectoryPicker: (options?: { mode?: string }) => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker({ mode: 'readwrite' })
+      // 浏览器环境使用 File System Access API；解析只读，申请 read 权限即可
+      const dirHandle = await (window as unknown as { showDirectoryPicker: (options?: { mode?: string }) => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker({ mode: 'read' })
       const name = dirHandle.name
       setSelectedFolder(name)
 
@@ -146,6 +147,13 @@ export default function Home() {
     await handleSelectRepo(repo.path)
   }, [handleSelectRepo])
 
+  /** 手动输入绝对路径（后端模式）：走与服务端仓库列表相同的校验与解析流程 */
+  const handleManualOpen = useCallback(async () => {
+    const target = manualPath.trim()
+    if (!target) return
+    await handleSelectRepo(target)
+  }, [manualPath, handleSelectRepo])
+
   // 客户端按名称过滤已发现的仓库
   const filteredRepos = repoSearch
     ? repos.filter((repo) => repo.name.toLowerCase().includes(repoSearch.toLowerCase()))
@@ -158,7 +166,7 @@ export default function Home() {
 
       <div className="relative z-10 px-8 py-6 flex items-center justify-between border-b border-ex-border/50 shrink-0">
         <div className="flex items-center gap-3">
-          <span className="font-[Orbitron] text-2xl font-black text-ex-heading glow-accent tracking-wider">Code-K</span>
+          <span className="font-display text-2xl font-black text-ex-heading glow-accent tracking-wider">Code-K</span>
           <span className="text-xs text-ex-dim font-mono tracking-[0.2em]">代码交易所</span>
         </div>
         <div className="flex items-center gap-2">
@@ -203,6 +211,38 @@ export default function Home() {
               </span>
             </button>
           </div>
+
+          {/* 后端可用时允许手动输入绝对路径（仓库不在常见目录时使用） */}
+          {!backendError && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void handleManualOpen()
+              }}
+              className="max-w-2xl mx-auto w-full flex items-center gap-2"
+            >
+              <input
+                type="text"
+                value={manualPath}
+                onChange={(e) => setManualPath(e.target.value)}
+                disabled={verifying}
+                placeholder="或手动输入仓库绝对路径，如 /Users/me/project"
+                className="flex-1 bg-ex-surface border border-ex-border rounded-lg px-3 py-2 text-xs font-mono
+                  text-ex-heading placeholder:text-ex-dim focus:outline-none focus:border-ex-accent/50
+                  transition-colors disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={verifying || !manualPath.trim()}
+                className="px-4 py-2 bg-ex-accent/10 border border-ex-accent/30 rounded-lg
+                  text-ex-accent font-mono text-xs tracking-wider
+                  hover:bg-ex-accent/20 hover:border-ex-accent/50 transition-colors cursor-pointer
+                  disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                打开
+              </button>
+            </form>
+          )}
 
           {selectedFolder && (
             <div className="text-ex-gold text-sm font-mono text-center flex items-center justify-center gap-2">

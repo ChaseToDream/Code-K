@@ -216,7 +216,7 @@ export default function StockDetail() {
                   <path d="M19 12H5M12 19l-7-7 7-7" />
                 </svg>
               </Link>
-              <h1 className="font-[Orbitron] text-2xl font-bold text-ex-heading tracking-wider">
+              <h1 className="font-display text-2xl font-bold text-ex-heading tracking-wider">
                 {stock.ticker}
               </h1>
               {stock.status === 'ipo' && (

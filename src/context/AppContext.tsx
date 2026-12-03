@@ -8,6 +8,8 @@ interface AppState {
   repos: Record<string, RepoInfo>;
   activeRepoId: string | null;
   wsConnected: boolean;
+  /** 全局错误提示（无 repoId 的 WebSocket/网络错误等） */
+  globalError: string | null;
 }
 
 // 应用操作
@@ -19,13 +21,15 @@ type AppAction =
   | { type: 'UPDATE_REPO_STOCKS'; repoId: string; stocks: FileStock[] }
   | { type: 'APPEND_REPO_COMMITS'; repoId: string; commits: CommitDiff[]; baselineLines?: Record<string, number> }
   | { type: 'SET_REPO_STATUS'; repoId: string; status: RepoInfo['status']; error?: string }
-  | { type: 'SET_WS_CONNECTED'; connected: boolean };
+  | { type: 'SET_WS_CONNECTED'; connected: boolean }
+  | { type: 'SET_GLOBAL_ERROR'; error: string | null };
 
 // 初始状态
 const initialState: AppState = {
   repos: {},
   activeRepoId: null,
   wsConnected: false,
+  globalError: null,
 };
 
 // Reducer
@@ -76,6 +80,9 @@ function appReducer(state: AppState, action: AppAction): AppState {
     }
     case 'SET_WS_CONNECTED': {
       return { ...state, wsConnected: action.connected };
+    }
+    case 'SET_GLOBAL_ERROR': {
+      return { ...state, globalError: action.error };
     }
     default:
       return state;
