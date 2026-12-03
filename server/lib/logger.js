@@ -74,11 +74,3 @@ export function createTaggedLogger(tag) {
     error: (message, data) => emit('error', message, data),
   }
 }
-
-/** 默认导出：不带 tag 的通用日志器 */
-export default {
-  debug: (message, data) => createTaggedLogger('App').debug(message, data),
-  info: (message, data) => createTaggedLogger('App').info(message, data),
-  warn: (message, data) => createTaggedLogger('App').warn(message, data),
-  error: (message, data) => createTaggedLogger('App').error(message, data),
-}

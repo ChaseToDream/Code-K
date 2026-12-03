@@ -4,6 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "main": "electron/out/main.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "vite",
     "server": "node server/index.js",
@@ -15,10 +18,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview",
-    "electron:dev": "set NODE_ENV=development&& npm run build:electron && concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
-    "electron:build": "npm run build && set NODE_ENV=production&& npm run build:electron && electron-builder",
+    "electron:dev": "npm run build:electron && concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "electron:build": "npm run build && npm run build:electron:prod && electron-builder",
     "build:electron": "node scripts/build-electron.js",
-    "electron:preview": "npm run build && npm run build:electron && electron ."
+    "build:electron:prod": "node scripts/build-electron.js --production",
+    "electron:preview": "npm run build && npm run build:electron:prod && electron ."
   },
   "dependencies": {
     "buffer": "^6.0.3",
