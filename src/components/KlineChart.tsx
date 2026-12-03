@@ -34,7 +34,7 @@ export default function KlineChart({ stock, onChartReady }: KlineChartProps) {
       layout: {
         background: { color: 'transparent' },
         textColor: '#94a3b8',
-        fontFamily: "'JetBrains Mono', monospace",
+        fontFamily: "'JetBrains Mono', ui-monospace, monospace",
         fontSize: 11,
         attributionLogo: false,
       },

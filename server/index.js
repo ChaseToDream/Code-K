@@ -14,7 +14,10 @@ import { handleDiscover } from './routes/discover.js'
 import { handleGetLog, validateRepoPath } from './routes/repo.js'
 import { setupWebSocket } from './ws-handler.js'
 import { deleteCache, clearAllCache, getCacheStats } from './services/cache.js'
+import { getRecentLogs, createTaggedLogger } from './lib/logger.js'
 import { generateRepoId } from '../shared/kline-core.js'
+
+const logger = createTaggedLogger('Server')
 
 const PORT = Number(process.env.PORT) || 3001
 const HOST = process.env.CODEK_HOST || '127.0.0.1'
@@ -95,6 +98,23 @@ const server = createServer(async (req, res) => {
       return sendJson(res, 401, { error: 'Unauthorized' })
     }
 
+    // /api/logs — 运行时日志查询（仅回环地址；远程需已通过 token 校验）
+    if (req.method === 'GET' && url.pathname === '/api/logs') {
+      const remote = req.socket.remoteAddress || ''
+      const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
+      if (!isLoopback && !AUTH_TOKEN) {
+        return sendJson(res, 403, { error: 'Forbidden' })
+      }
+
+      const rawLimit = url.searchParams.get('limit')
+      const parsedLimit = Number.parseInt(rawLimit ?? '', 10)
+      const limit = Number.isFinite(parsedLimit)
+        ? Math.min(Math.max(parsedLimit, 1), 500)
+        : 200
+
+      return sendJson(res, 200, { logs: getRecentLogs(limit) })
+    }
+
     // /api/discover — 不需要 path 参数
     if (req.method === 'GET' && url.pathname === '/api/discover') {
       return await handleDiscover(req, res)
@@ -128,7 +148,7 @@ const server = createServer(async (req, res) => {
 
     sendJson(res, 404, { error: 'Not found' })
   } catch (err) {
-    console.error('API Error:', err)
+    logger.error('api error', { error: err.message })
     if (!res.headersSent) {
       sendJson(res, 500, { error: err.message })
     } else {
@@ -144,23 +164,27 @@ setupWebSocket(wss, { authToken: AUTH_TOKEN, isOriginAllowed })
 // 启动服务器（默认仅回环，避免局域网暴露本地仓库数据）
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1'])
 if (!LOOPBACK_HOSTS.has(HOST) && !AUTH_TOKEN) {
-  console.warn('[Security] 当前监听非回环地址且未设置 CODEK_AUTH_TOKEN，本地仓库数据可能被局域网访问')
+  logger.warn('当前监听非回环地址且未设置 CODEK_AUTH_TOKEN，本地仓库数据可能被局域网访问')
 }
 
 server.on('error', (err) => {
-  console.error('[Server] 启动失败:', err.message)
+  logger.error('启动失败', { error: err.message })
   process.exit(1)
 })
 
 server.listen(PORT, HOST, () => {
-  console.log(`Code-K API 服务器已启动: http://${HOST}:${PORT}`)
-  console.log(`WebSocket 服务器已启动: ws://${HOST}:${PORT}`)
-  console.log(`[Security] bind=${HOST}, auth=${AUTH_TOKEN ? 'token' : 'off'}, corsOrigins=${ALLOWED_ORIGINS.size}`)
+  logger.info('API 服务器已启动', { url: `http://${HOST}:${PORT}` })
+  logger.info('WebSocket 服务器已启动', { url: `ws://${HOST}:${PORT}` })
+  logger.info('security', {
+    bind: HOST,
+    auth: AUTH_TOKEN ? 'token' : 'off',
+    corsOrigins: ALLOWED_ORIGINS.size,
+  })
 })
 
 // 进程退出时清理
 process.on('SIGINT', () => {
-  console.log('\n[Server] Shutting down...')
+  logger.info('shutting down')
   cleanupAllWatchers()
   process.exit(0)
 })

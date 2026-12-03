@@ -16,7 +16,7 @@
 
 * **大盘指数** — Dashboard 页面展示仓库级综合指数、板块统计、涨跌幅排行
 
-* **仓库自动发现** — 扫描 `~/Desktop`、`~/Documents`、`D:\codeFile` 等常见目录
+* **仓库自动发现** — 异步扫描 `~/Desktop`、`~/Documents` 等常见目录，自动跳过 `node_modules` 等重目录并缓存结果
 
 * **双解析模式** — 后端 WebSocket 实时解析 + 前端 File System Access 本地解析（无需后端）
 
@@ -38,7 +38,7 @@
 
 * **桌面应用** — Electron 打包为 Windows Portable 独立可执行文件
 
-* **赛博金融终端 UI** — Tailwind v4 + JetBrains Mono / Orbitron 字体
+* **赛博金融终端 UI** — Tailwind v4 + 系统字体栈（离线可用，优先使用本机已安装的 JetBrains Mono / Orbitron）
 
 ***
 
@@ -101,7 +101,7 @@ npm run electron:build
 
 ## 使用流程
 
-1. **首页（Home）** — 选择文件夹，自动验证是否为 Git 仓库
+1. **首页（Home）** — 选择文件夹或手动输入仓库绝对路径，自动验证是否为 Git 仓库
 2. **大盘（Dashboard）** — 查看仓库综合指数走势、板块分布、涨跌幅 / 成交量排行
 3. **行情页（Market）** — 查看所有"股票"列表，可按市值 / 涨跌 / 成交量 / 交易数排序，按状态筛选
 4. **股票详情（StockDetail）** — 点击任意文件查看 K 线图、提交历史，点击具体 commit 可查看红绿 diff
@@ -242,7 +242,8 @@ npm run electron:build
 | 路径                             | 方法     | 说明                      |
 | ------------------------------ | ------ | ----------------------- |
 | `/api/health`                  | GET    | 健康检查（不要求 token）          |
-| `/api/discover`                | GET    | 扫描常见目录的 Git 仓库          |
+| `/api/logs?limit=N`            | GET    | 查询服务端最近日志（仅回环或已通过 token 鉴权） |
+| `/api/discover?path=<dir>&refresh=1` | GET | 扫描常见目录（或指定目录）的 Git 仓库，结果缓存 30s |
 | `/api/log?path=<repo>&limit=N` | GET    | 获取仓库提交列表                |
 | `/api/cache/stats`             | GET    | 查看缓存统计信息                |
 | `/api/cache?path=<repo>`       | DELETE | 清除指定仓库缓存（不传 path 则清除全部） |
@@ -253,9 +254,9 @@ npm run electron:build
 
 **客户端 → 服务端：**
 
-* `start_parse` `{ repoPath, repoName, maxCommits? }` — 启动解析（同一连接支持多仓库并发）
+* `start_parse` `{ repoPath, repoName, maxCommits? }` — 启动解析；同一仓库的任务在多个客户端间共享，重复请求只订阅不打断（同一连接支持多仓库并发）
 
-* `stop_parse` `{ repoPath? }` — 中止指定仓库解析（不传则中止该连接全部任务）
+* `stop_parse` `{ repoPath? }` — 退订指定仓库解析（不传则退订该连接全部任务）；仅当最后一个订阅者离开时才真正中断任务
 
 * `request_diff` `{ repoPath, commitHash, filePath }` — 请求 diff 详情
 
@@ -314,6 +315,8 @@ npm run electron:build
 * 后端缓存持久化在文件系统（Electron 为 `userData/cache`，可用 `CODEK_CACHE_DIR` 覆盖），前端缓存使用 IndexedDB，两者独立，且都会校验 HEAD 后才复用
 
 * 后端默认仅监听 `127.0.0.1`；Electron 会注入随机 token。如需局域网访问，请显式设置 `CODEK_HOST` 与 `CODEK_ALLOWED_ORIGINS`
+
+* 仓库发现为异步扫描且有预算（深度 2、单根约 3 秒 / 8000 条目 / 500 个仓库），结果缓存 30 秒；特别大的 home 目录可能只返回部分结果，可用 `/api/discover?path=<dir>` 精确扫描
 
 ***
 
