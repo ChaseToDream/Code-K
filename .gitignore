@@ -13,6 +13,7 @@ release
 
 # ==================== Runtime Data ====================
 server/cache
+/cache/
 .trae-html-share-packages
 
 # ==================== Logs ====================

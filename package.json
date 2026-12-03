@@ -9,7 +9,9 @@
     "server": "node server/index.js",
     "dev:all": "concurrently \"npm run server\" \"npm run dev\"",
     "build": "tsc -b && vite build",
+    "typecheck": "tsc -b && tsc -p electron/tsconfig.json --noEmit",
     "lint": "eslint .",
+    "verify": "npm run lint && npm run typecheck && npm run test",
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview",
@@ -19,6 +21,8 @@
     "electron:preview": "npm run build && npm run build:electron && electron ."
   },
   "dependencies": {
+    "buffer": "^6.0.3",
+    "isomorphic-git": "^1.45.0",
     "lightweight-charts": "^5.2.0",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
@@ -69,7 +73,9 @@
       "target": [
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "public/favicon.ico",

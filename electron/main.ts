@@ -110,6 +110,7 @@ function startBackend(port: number): Promise<void> {
         ELECTRON_RUN_AS_NODE: '1',
         PORT: String(port),
         CODEK_AUTH_TOKEN: backendToken,
+        CODEK_CACHE_DIR: join(app.getPath('userData'), 'cache'),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,

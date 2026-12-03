@@ -1,7 +1,7 @@
 import { runGit } from './git-utils.js'
 import { parseNumstatLine, parseNumstat } from './lib/numstat-parser.js'
 import { createTaggedLogger } from './lib/logger.js'
-import { applyCommitsToStocks } from './services/parser.js'
+import { applyCommitsToStocks } from '../shared/stock-builder.js'
 import { loadCache, saveCache } from './services/cache.js'
 
 const logger = createTaggedLogger('Watcher')
@@ -251,7 +251,7 @@ async function checkForUpdates(repoId) {
  * 清理所有监视任务
  */
 export function cleanupAllWatchers() {
-  for (const [repoId, watcher] of activeWatchers) {
+  for (const watcher of activeWatchers.values()) {
     clearInterval(watcher.intervalId)
     console.log(`[Watcher] Cleaned up watcher for ${watcher.repoName}`)
   }

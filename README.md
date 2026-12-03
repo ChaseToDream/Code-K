@@ -51,7 +51,7 @@
 | 图表     | lightweight-charts v5 · 自定义 SparklineChart            |
 | 列表     | 自研虚拟滚动（固定行高 + ResizeObserver）                          |
 | 后端     | Node.js · `ws`（WebSocket）· 原生 `child_process` 调 `git` |
-| 前端 Git | File System Access API + 自研 Git 对象解析（无需后端）              |
+| 前端 Git | File System Access + 自研 loose object / isomorphic-git packfile |
 | 缓存     | 服务端文件缓存 · 前端 IndexedDB                                |
 | 桌面     | Electron 42 · electron-builder（Portable）              |
 | 测试     | Vitest                                                |
@@ -121,7 +121,7 @@ npm run electron:build
 │            │                        │  │  ├─ parser.js      │
 │  (可选)    │  自研 Git 对象读取     │  │  ├─ scanner.js     │
 │  前端本地  │ ── 前端直接读取 ──→    │  │  └─ cache.js       │
-│  解析模式  │  FileSystemHandle      │  ├─ lib/kline-core.js│
+│  解析模式  │  FileSystemHandle      │  ├─ shared/*.js      │
 │            │                        │  ├─ ws-handler.js    │
 │            │                        │  └─ watcher.js       │
 └────────────┘                        └──────────────────────┘
@@ -140,15 +140,17 @@ npm run electron:build
 
 对每个文件，沿 commit 时间线维护一个"行数计数器"：
 
-* 第一次出现该文件 → **IPO**（开盘 0，收盘 = 增 − 删）
+* 第一次出现该文件 → **IPO**：开盘 = 窗口起点基线（若文件早于窗口存在）或 0，收盘 = 开盘 + (增 − 删)
 
 * 后续 commit → 开盘 = 上次收盘，收盘 = 开盘 + (增 − 删)
 
-* 收盘归零且有删除 → **退市**
+* 收盘归零且有删除 → **退市**；之后重新创建 → 回到 **active**（非粘性）
 
 * 成交量 = 该 commit 的增 + 删
 
-实现见 [server/services/parser.js](./server/services/parser.js) `buildFileStocks()` 和 [server/lib/kline-core.js](./server/lib/kline-core.js)。
+* 窗口起点基线通过 `git grep -c`（后端）或最老 commit 的父树（本地）计算，避免截断窗口把绝对行数算成窗口内净变化
+
+实现见 [shared/stock-builder.js](./shared/stock-builder.js) 与 [shared/kline-core.js](./shared/kline-core.js)；后端 commit 读取见 [server/services/parser.js](./server/services/parser.js)。
 
 ***
 
@@ -169,11 +171,12 @@ npm run electron:build
 │   │   ├── repo.js            # /api/log
 │   │   └── diff.js            # WebSocket diff 请求处理
 │   ├── services/
-│   │   ├── parser.js          # buildFileStocks()、getCommitsWithDiff()
+│   │   ├── parser.js          # getCommitsWithDiff()、getBaselineLineCounts()
 │   │   ├── scanner.js         # 目录扫描（发现 Git 仓库）
 │   │   └── cache.js           # 服务端文件缓存读写
 │   └── lib/
-│       └── kline-core.js      # K 线核心算法（前后端共享逻辑）
+│       ├── logger.js          # 结构化日志
+│       └── numstat-parser.js  # numstat 行解析
 ├── src/
 │   ├── components/
 │   │   ├── Layout.tsx         # 全局布局框架
@@ -205,9 +208,9 @@ npm run electron:build
 │   │   └── AppContext.tsx     # 全局状态（Context + Reducer）
 │   ├── lib/
 │   │   ├── types.ts           # TypeScript 类型定义
-│   │   ├── kline-core.ts      # K 线核心算法（前端版）
-│   │   ├── kline-data.ts      # buildFileStocks（前端版，本地解析用）
-│   │   ├── git-core.ts        # 自研 Git 对象读取与行级 diff
+│   │   ├── kline-core.ts      # shared/kline-core 的类型化入口
+│   │   ├── kline-data.ts      # shared/stock-builder 的入口 + 缓存规范化
+│   │   ├── git-core.ts        # Git 对象读取（loose + packfile 回退）与行级 diff
 │   │   ├── git-parser.ts      # 前端 git 解析器
 │   │   ├── git-worker.ts      # Web Worker（git 解析不阻塞 UI）
 │   │   ├── cache.ts           # IndexedDB 缓存
@@ -216,6 +219,9 @@ npm run electron:build
 │   │   └── format.ts          # 数字 / 日期格式化
 │   ├── App.tsx / main.tsx
 │   └── index.css              # Tailwind v4 + ex-* design tokens
+├── shared/                    # 前后端共享唯一实现
+│   ├── kline-core.js          # K 线/股票代码/行数统计
+│   └── stock-builder.js       # buildFileStocks / applyCommitsToStocks
 ├── scripts/
 │   ├── build-electron.js      # Electron 构建脚本
 │   └── gen-ico.js             # 图标生成
@@ -279,8 +285,10 @@ npm run electron:build
 | `npm run server`         | 启动 Node 后端（端口 3001）     |
 | `npm run dev:all`        | 同时启动前后端（推荐）             |
 | `npm run build`          | TypeScript 类型检查 + 生产构建  |
-| `npm run lint`           | 运行 ESLint               |
-| `npm run test`           | 运行 Vitest 单元测试          |
+| `npm run typecheck`      | 前端 + Electron 类型检查       |
+| `npm run lint`           | 运行 ESLint（含 server/shared） |
+| `npm run test`           | 运行 Vitest 单元/集成测试       |
+| `npm run verify`         | lint + typecheck + test 一键校验 |
 | `npm run preview`        | 预览生产构建                  |
 | `npm run electron:dev`   | Electron 开发模式           |
 | `npm run electron:build` | 打包 Electron Portable 应用 |
@@ -293,11 +301,15 @@ npm run electron:build
 
 * 默认最多分析 300 次 commit；缓存会记录解析范围，范围变化时自动失效
 
-* 前端本地解析模式需浏览器支持 `showDirectoryPicker`（Firefox / Safari 暂不支持）；当前仅支持 loose object 仓库，packfile 支持规划中，可先用后端解析
+* 前端本地解析模式需浏览器支持 `showDirectoryPicker`（Firefox / Safari 暂不支持）；loose object 走自研快速路径，packfile 通过 isomorphic-git 回退读取
 
 * 大仓库首次解析可能较慢（`buildFileStocks` 单线程同步执行），后续打开有缓存加速
 
-* 后端缓存持久化在文件系统，前端缓存使用 IndexedDB，两者独立，且都会校验 HEAD 后才复用
+* 行情列表仅包含窗口内发生过变更的文件；未变更文件暂不生成股票，但窗口内文件的当前行数已按起点基线修正为绝对值
+
+* 本地解析模式的重命名识别基于“旧/新文件 blob 完全一致”；带内容修改的重命名会表现为删除 + 新增，后端模式由 git 自身识别
+
+* 后端缓存持久化在文件系统（Electron 为 `userData/cache`，可用 `CODEK_CACHE_DIR` 覆盖），前端缓存使用 IndexedDB，两者独立，且都会校验 HEAD 后才复用
 
 * 后端默认仅监听 `127.0.0.1`；Electron 会注入随机 token。如需局域网访问，请显式设置 `CODEK_HOST` 与 `CODEK_ALLOWED_ORIGINS`
 
@@ -305,11 +317,11 @@ npm run electron:build
 
 ## 开发规约
 
-* 提交前请运行 `npm run lint` 与 `npm run build`，确保类型与代码风格通过
+* 提交前请运行 `npm run verify`（lint + typecheck + test），确保类型、代码风格与测试通过
 
 * 新增 UI 颜色请使用 `index.css` 中已定义的 `ex-*` design tokens
 
-* 修改 `buildFileStocks` 等业务逻辑时，请同步更新 [server/lib/kline-core.js](./server/lib/kline-core.js) 和 [src/lib/kline-core.ts](./src/lib/kline-core.ts) 保持前后端一致
+* K 线与股票聚合逻辑统一位于 [shared](./shared)，前后端只允许从这里导入，禁止再复制副本；修改后请运行 `npm run verify`
 
 * 测试文件与源文件同目录，命名为 `*.test.ts` / `*.test.js`
 

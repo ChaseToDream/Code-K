@@ -128,7 +128,7 @@ export function useLocalParser() {
       // 已被同仓库的新 Worker 替换时，忽略遗留消息，避免旧任务把状态改回 ready
       if (workers.get(repoId) !== worker) return
 
-      const { type, progress, commits, error, headOid } = e.data
+      const { type, progress, commits, error, headOid, baselineLines } = e.data
 
       switch (type) {
         case 'progress':
@@ -158,7 +158,11 @@ export function useLocalParser() {
             allCommits.length = 0
             allCommits.push(...commits)
             // Worker 输出的 commits 是逆序（新->旧），需要反转
-            const finalStocks = buildFileStocks([...allCommits].reverse(), repoId)
+            const finalStocks = buildFileStocks(
+              [...allCommits].reverse(),
+              repoId,
+              baselineLines as Record<string, number> | undefined,
+            )
             dispatch({
               type: 'UPDATE_REPO_STOCKS',
               repoId,

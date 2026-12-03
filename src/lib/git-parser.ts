@@ -1,4 +1,5 @@
 import { parseGitRepo as coreParseGitRepo, WebFsAdapter, FakeStats } from './git-core'
+import type { ParseGitRepoResult } from './git-core'
 import type { CommitDiff, ParseProgress } from './types'
 
 type ProgressCallback = (progress: ParseProgress) => void
@@ -12,7 +13,7 @@ export async function parseGitRepo(
   maxCommits = 300,
   resultCommits?: CommitDiff[],
   onPartialCommit?: CommitsCallback
-): Promise<CommitDiff[]> {
+): Promise<ParseGitRepoResult> {
   return coreParseGitRepo({
     dirHandle,
     onProgress,
