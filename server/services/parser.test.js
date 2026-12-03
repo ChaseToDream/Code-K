@@ -3,7 +3,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { buildFileStocks } from './parser.js'
-import { generateRepoId } from '../lib/kline-core.js'
+import { generateRepoId } from '../../shared/kline-core.js'
 
 // mock commit 序列: 时间正序（模拟 git log --reverse 输出）
 const mockCommits = [

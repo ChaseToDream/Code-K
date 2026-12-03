@@ -14,7 +14,7 @@ import { handleDiscover } from './routes/discover.js'
 import { handleGetLog, validateRepoPath } from './routes/repo.js'
 import { setupWebSocket } from './ws-handler.js'
 import { deleteCache, clearAllCache, getCacheStats } from './services/cache.js'
-import { generateRepoId } from './lib/kline-core.js'
+import { generateRepoId } from '../shared/kline-core.js'
 
 const PORT = Number(process.env.PORT) || 3001
 const HOST = process.env.CODEK_HOST || '127.0.0.1'

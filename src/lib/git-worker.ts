@@ -1,4 +1,5 @@
 import { parseGitRepo as coreParseGitRepo, WebFsAdapter, FakeStats, resolveHeadOid } from './git-core'
+import type { ParseGitRepoResult } from './git-core'
 import type { CommitDiff, ParseProgress } from './types'
 
 type ProgressCallback = (progress: ParseProgress) => void
@@ -12,7 +13,7 @@ export async function parseGitRepo(
   maxCommits = 300,
   resultCommits?: CommitDiff[],
   onPartialCommit?: CommitsCallback
-): Promise<CommitDiff[]> {
+): Promise<ParseGitRepoResult> {
   return coreParseGitRepo({
     dirHandle,
     onProgress,
@@ -38,7 +39,7 @@ self.onmessage = async (e: MessageEvent) => {
         headOid = null
       }
 
-      const commits = await parseGitRepo(
+      const { commits, baselineLines } = await parseGitRepo(
         dirHandle,
         (progress) => {
           self.postMessage({ type: 'progress', progress })
@@ -50,8 +51,8 @@ self.onmessage = async (e: MessageEvent) => {
         }
       )
 
-      // 回传解析前记录的 HEAD，写入缓存后下次打开可比对，避免展示过期数据
-      self.postMessage({ type: 'complete', commits, headOid })
+      // 回传解析前记录的 HEAD 与窗口基线，写入缓存后下次打开可比对，避免展示过期数据
+      self.postMessage({ type: 'complete', commits, headOid, baselineLines })
     } catch (error) {
       self.postMessage({ type: 'error', error: (error as Error).message })
     }

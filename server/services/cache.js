@@ -11,10 +11,11 @@ import { runGit } from '../git-utils.js'
  * 旧版本缓存会被自动视为未命中，触发重新解析，避免展示陈旧数据。
  * 需与前端 src/lib/cache.ts 的 CACHE_SCHEMA_VERSION 保持一致。
  */
-export const CACHE_SCHEMA_VERSION = 4
+export const CACHE_SCHEMA_VERSION = 5
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const CACHE_DIR = join(__dirname, '..', 'cache')
+// Electron 打包后会通过 CODEK_CACHE_DIR 指向 userData；源码模式回退到 server/cache
+const CACHE_DIR = process.env.CODEK_CACHE_DIR || join(__dirname, '..', 'cache')
 
 // 确保缓存目录存在
 if (!existsSync(CACHE_DIR)) {

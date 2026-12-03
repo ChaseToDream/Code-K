@@ -1,5 +1,13 @@
-// 自研 Git 对象读取（File System Access 适配器 + loose object 解析）
+// 自研 Git 对象读取（File System Access 适配器 + loose object 解析 + packfile 回退）
+import { Buffer as BrowserBuffer } from 'buffer'
+import git from 'isomorphic-git'
+import { countTextLines } from '../../shared/kline-core.js'
 import type { CommitDiff, CommitInfo, FileChange, ParseProgress } from './types'
+
+// isomorphic-git 依赖全局 Buffer；Web Worker 中需要显式注入 polyfill
+if (typeof (globalThis as unknown as { Buffer?: typeof BrowserBuffer }).Buffer === 'undefined') {
+  (globalThis as unknown as { Buffer: typeof BrowserBuffer }).Buffer = BrowserBuffer
+}
 
 type ProgressCallback = (progress: ParseProgress) => void
 type CommitsCallback = (commits: CommitDiff[]) => void
@@ -22,9 +30,31 @@ export class FakeStats {
   isSymbolicLink(): boolean { return false }
 }
 
+/** 把 File System Access 的 DOMException 转换成 isomorphic-git 能识别的 Node 风格错误 */
+function toNodeFsError(err: unknown, filepath: string): Error {
+  const name = (err as { name?: string })?.name
+  if (name === 'NotFoundError') {
+    const error = new Error(`ENOENT: no such file or directory, open '${filepath}'`) as Error & { code?: string; path?: string }
+    error.code = 'ENOENT'
+    error.path = filepath
+    return error
+  }
+  if (name === 'TypeMismatchError') {
+    const error = new Error(`EISDIR: illegal operation on a directory, read '${filepath}'`) as Error & { code?: string; path?: string }
+    error.code = 'EISDIR'
+    error.path = filepath
+    return error
+  }
+  return err instanceof Error ? err : new Error(String(err))
+}
+
 export class WebFsAdapter {
   private rootDir: FileSystemDirectoryHandle
   private dirCache = new Map<string, FileSystemDirectoryHandle>()
+  /** isomorphic-git 的 pack index 缓存（每个解析任务独立） */
+  gitCache: Record<string, unknown> = {}
+  /** 一旦确认仓库使用 packfile，后续对象直接走回退路径 */
+  preferPacked = false
   promises: {
     readFile: (filepath: string, options?: { encoding?: string }) => Promise<Uint8Array | string>
     writeFile: (filepath: string, data: Uint8Array | string) => Promise<void>
@@ -91,11 +121,15 @@ export class WebFsAdapter {
   }
 
   async readFile(filepath: string, options?: { encoding?: string }): Promise<Uint8Array | string> {
-    const [dir, name] = await this.getParentAndName(filepath)
-    const fileHandle = await dir.getFileHandle(name)
-    const file = await fileHandle.getFile()
-    if (options?.encoding === 'utf8') return await file.text()
-    return new Uint8Array(await file.arrayBuffer())
+    try {
+      const [dir, name] = await this.getParentAndName(filepath)
+      const fileHandle = await dir.getFileHandle(name)
+      const file = await fileHandle.getFile()
+      if (options?.encoding === 'utf8') return await file.text()
+      return new Uint8Array(await file.arrayBuffer())
+    } catch (err) {
+      throw toNodeFsError(err, filepath)
+    }
   }
 
   async writeFile(filepath: string, data: Uint8Array | string): Promise<void> {
@@ -123,10 +157,14 @@ export class WebFsAdapter {
   }
 
   async readdir(dirpath: string): Promise<string[]> {
-    const dir = await this.getDirHandle(dirpath)
-    const entries: string[] = []
-    for await (const entry of (dir as unknown as { entries: () => AsyncIterableIterator<[string, FileSystemHandle]> }).entries()) entries.push(entry[0])
-    return entries
+    try {
+      const dir = await this.getDirHandle(dirpath)
+      const entries: string[] = []
+      for await (const entry of (dir as unknown as { entries: () => AsyncIterableIterator<[string, FileSystemHandle]> }).entries()) entries.push(entry[0])
+      return entries
+    } catch (err) {
+      throw toNodeFsError(err, dirpath)
+    }
   }
 
   async stat(filepath: string): Promise<FakeStats> {
@@ -136,8 +174,12 @@ export class WebFsAdapter {
       const file = await fileHandle.getFile()
       return new FakeStats(file.size, 0o100644, file.lastModified, false)
     } catch {
-      await this.getDirHandle(filepath)
-      return new FakeStats(0, 0o40000, 0, true)
+      try {
+        await this.getDirHandle(filepath)
+        return new FakeStats(0, 0o40000, 0, true)
+      } catch (err) {
+        throw toNodeFsError(err, filepath)
+      }
     }
   }
 
@@ -159,6 +201,11 @@ export class WebFsAdapter {
     const [dir, name] = await this.getParentAndName(filepath)
     await (dir as unknown as { removeEntry: (name: string) => Promise<void> }).removeEntry(name)
   }
+}
+
+/** 与后端 numstat `-`/`-` 行为对齐：含 NUL 字节视为二进制 */
+function isBinaryText(text: string): boolean {
+  return text.includes('\u0000')
 }
 
 function fastDiff(oldText: string, newText: string): { additions: number; deletions: number } {
@@ -225,8 +272,8 @@ function lcsDiff(oldLines: string[], newLines: string[], m: number, n: number): 
   }
 }
 
-// 手动解析 git 对象（zlib 解压）
-async function readGitObject(fs: WebFsAdapter, oid: string): Promise<{ type: string; content: Uint8Array }> {
+// 读取 loose object（zlib 解压）
+async function readLooseGitObject(fs: WebFsAdapter, oid: string): Promise<{ type: string; content: Uint8Array }> {
   const path = `.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`
   const data = await fs.promises.readFile(path) as Uint8Array
 
@@ -265,6 +312,42 @@ async function readGitObject(fs: WebFsAdapter, oid: string): Promise<{ type: str
   const content = result.slice(nullIndex + 1)
 
   return { type, content }
+}
+
+/**
+ * 读取 Git 对象。
+ * 优先走 loose object 快速路径；失败时回退到 isomorphic-git 的 readObject，
+ * 后者支持 packfile（clone / gc 后的常见形态）。
+ */
+async function readGitObject(fs: WebFsAdapter, oid: string): Promise<{ type: string; content: Uint8Array }> {
+  let looseError: unknown
+
+  if (!fs.preferPacked) {
+    try {
+      return await readLooseGitObject(fs, oid)
+    } catch (err) {
+      looseError = err
+    }
+  }
+
+  try {
+    const result = await git.readObject({
+      fs,
+      dir: '/',
+      gitdir: '/.git',
+      oid,
+      format: 'content',
+      cache: fs.gitCache,
+    })
+    if (result.format !== 'content') {
+      throw new Error(`Unexpected object format: ${result.format}`)
+    }
+    // 该仓库存在 packed object，后续读取直接走回退路径
+    fs.preferPacked = true
+    return { type: result.type, content: result.object }
+  } catch {
+    throw looseError instanceof Error ? looseError : new Error(`Failed to read git object ${oid}`)
+  }
 }
 
 // 手动解析 commit 对象
@@ -487,6 +570,57 @@ async function walkCommitChain(
   return logs
 }
 
+export interface ParseGitRepoResult {
+  commits: CommitDiff[]
+  /** 窗口起点（最老 commit 的父提交）各文件行数 */
+  baselineLines: Record<string, number>
+}
+
+/**
+ * 计算窗口起点基线：只统计窗口内出现过的路径，避免读取整棵历史树的全部 blob。
+ */
+async function computeWindowBaseline(
+  fs: WebFsAdapter,
+  logs: Array<{ oid: string; commit: ReturnType<typeof parseCommit> }>,
+  commits: CommitDiff[],
+  treeCache: Map<string, Map<string, string>>,
+  blobCache: Map<string, string>,
+  logPrefix: string,
+): Promise<Record<string, number>> {
+  const oldest = logs[logs.length - 1]
+  const parentHash = oldest?.commit?.parent?.[0]
+  if (!parentHash) return {}
+
+  try {
+    const { type, content } = await readGitObject(fs, parentHash)
+    if (type !== 'commit') return {}
+    const parentCommit = parseCommit(content)
+    const parentFiles = await getCachedTree(fs, parentCommit.tree, treeCache, logPrefix)
+
+    const windowPaths = new Set<string>()
+    for (const commit of commits) {
+      for (const file of commit.files) {
+        windowPaths.add(file.path)
+        if (file.renamedFrom) windowPaths.add(file.renamedFrom)
+      }
+    }
+
+    const baseline: Record<string, number> = {}
+    for (const path of windowPaths) {
+      const oid = parentFiles.get(path)
+      if (!oid) continue
+      const text = await getCachedBlob(fs, oid, blobCache, logPrefix)
+      if (isBinaryText(text)) continue
+      baseline[path] = countTextLines(text)
+    }
+
+    return baseline
+  } catch (err) {
+    console.warn(`[${logPrefix}] baseline calculation failed:`, (err as Error).message)
+    return {}
+  }
+}
+
 export interface ParseGitRepoOptions {
   dirHandle: FileSystemDirectoryHandle
   onProgress?: ProgressCallback
@@ -498,7 +632,7 @@ export interface ParseGitRepoOptions {
   checkEmptyCommits?: boolean
 }
 
-export async function parseGitRepo(options: ParseGitRepoOptions): Promise<CommitDiff[]> {
+export async function parseGitRepo(options: ParseGitRepoOptions): Promise<ParseGitRepoResult> {
   const {
     dirHandle,
     onProgress,
@@ -576,33 +710,86 @@ export async function parseGitRepo(options: ParseGitRepoOptions): Promise<Commit
       const treeOid = entry.commit?.tree
       if (!treeOid) continue
 
-      const parentTreeOid = i < logs.length - 1 ? logs[i + 1]?.commit?.tree : undefined
+      // 窗口被 maxCommits 截断时，最老 commit 的父提交不在 logs 中，
+      // 仍需读取其 tree，否则会把窗口起点误判为“全部文件新增”。
+      let parentTreeOid = i < logs.length - 1 ? logs[i + 1]?.commit?.tree : undefined
+      if (!parentTreeOid) {
+        const parentHash = entry.commit?.parent?.[0]
+        if (parentHash) {
+          try {
+            const parentObject = await readGitObject(fs, parentHash)
+            if (parentObject.type === 'commit') {
+              parentTreeOid = parseCommit(parentObject.content).tree
+            }
+          } catch {
+            // 父提交不可读时按根提交处理
+          }
+        }
+      }
 
       const currentFiles = await getCachedTree(fs, treeOid, treeCache, logPrefix)
       const parentFiles = parentTreeOid ? await getCachedTree(fs, parentTreeOid, treeCache, logPrefix) : new Map<string, string>()
+
+      // 精确重命名检测：被删除的旧文件与新文件 blob OID 相同 → 资产过户（0/0）
+      const deletedByOid = new Map<string, string>()
+      for (const [path, oid] of parentFiles) {
+        if (!currentFiles.has(path) && !deletedByOid.has(oid)) {
+          deletedByOid.set(oid, path)
+        }
+      }
+      const renamedFromPaths = new Set<string>()
 
       for (const [path, oid] of currentFiles) {
         const parentOid = parentFiles.get(path)
         if (!parentOid) {
           const text = await getCachedBlob(fs, oid, blobCache, logPrefix)
-          const lines = text.split('\n').length
-          files.push({ path, additions: lines, deletions: 0, oldContent: '', newContent: text })
+          if (isBinaryText(text)) continue
+
+          const renamedFrom = deletedByOid.get(oid)
+          if (renamedFrom && !renamedFromPaths.has(renamedFrom)) {
+            const oldOid = parentFiles.get(renamedFrom)!
+            const oldText = await getCachedBlob(fs, oldOid, blobCache, logPrefix)
+            if (isBinaryText(oldText)) continue
+            renamedFromPaths.add(renamedFrom)
+            files.push({
+              path,
+              renamedFrom,
+              additions: 0,
+              deletions: 0,
+              oldContent: oldText,
+              newContent: text,
+            })
+          } else {
+            files.push({
+              path,
+              additions: countTextLines(text),
+              deletions: 0,
+              oldContent: '',
+              newContent: text,
+            })
+          }
         } else if (parentOid !== oid) {
           const [currentText, parentText] = await Promise.all([
             getCachedBlob(fs, oid, blobCache, logPrefix),
             getCachedBlob(fs, parentOid, blobCache, logPrefix),
           ])
+          if (isBinaryText(currentText) || isBinaryText(parentText)) continue
           const { additions, deletions } = fastDiff(parentText, currentText)
           files.push({ path, additions, deletions, oldContent: parentText, newContent: currentText })
         }
       }
 
       for (const [path, parentOid] of parentFiles) {
-        if (!currentFiles.has(path)) {
-          const parentText = await getCachedBlob(fs, parentOid, blobCache, logPrefix)
-          const lines = parentText.split('\n').length
-          files.push({ path, additions: 0, deletions: lines, oldContent: parentText, newContent: '' })
-        }
+        if (currentFiles.has(path) || renamedFromPaths.has(path)) continue
+        const parentText = await getCachedBlob(fs, parentOid, blobCache, logPrefix)
+        if (isBinaryText(parentText)) continue
+        files.push({
+          path,
+          additions: 0,
+          deletions: countTextLines(parentText),
+          oldContent: parentText,
+          newContent: '',
+        })
       }
     } catch {
       // Skip commits with errors
@@ -635,5 +822,8 @@ export async function parseGitRepo(options: ParseGitRepoOptions): Promise<Commit
 
   if (onPartialCommit) onPartialCommit([...commits])
 
-  return commits
+  onProgress?.(createProgress('building', logs.length, logs.length, '计算窗口起点基线...'))
+  const baselineLines = await computeWindowBaseline(fs, logs, commits, treeCache, blobCache, logPrefix)
+
+  return { commits, baselineLines }
 }

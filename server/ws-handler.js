@@ -4,8 +4,8 @@
 import { existsSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { startWatching, stopWatching } from './watcher.js'
-import { getCommitsWithDiff, buildFileStocks } from './services/parser.js'
-import { generateRepoId } from './lib/kline-core.js'
+import { getCommitsWithDiff, getBaselineLineCounts, buildFileStocks } from './services/parser.js'
+import { generateRepoId } from '../shared/kline-core.js'
 import { handleRequestDiff } from './routes/diff.js'
 import { loadCache, saveCache, getHeadCommit } from './services/cache.js'
 
@@ -23,7 +23,7 @@ export function validateRepoPathForWS(repoPath) {
   const normalized = resolve(repoPath)
 
   // 必须是绝对路径（Windows / Unix）
-  if (!normalized.startsWith(sep) && !/^[A-Za-z]:[\\\/]/.test(normalized)) {
+  if (!normalized.startsWith(sep) && !/^[A-Za-z]:[\\/]/.test(normalized)) {
     return null
   }
 
@@ -60,7 +60,7 @@ export function setupWebSocket(wss, options = {}) {
     }
 
     if (authToken) {
-      let token = ''
+      let token
       try {
         token = new URL(req.url || '/', 'http://localhost').searchParams.get('token') || ''
       } catch {
@@ -249,6 +249,21 @@ async function parseRepoAsync(ws, repoId, repoPath, repoName, maxCommits, abortC
 
     if (abortController.signal.aborted) return
 
+    // 窗口起点基线：修正截断窗口导致的“当前行数只反映窗口内净变化”
+    let baselineLines = {}
+    if (commits.length > 0) {
+      ws.send(JSON.stringify({
+        type: 'progress',
+        repoId,
+        phase: 'reading',
+        current: 0,
+        total: 1,
+        message: '正在计算窗口起点基线...'
+      }))
+      baselineLines = await getBaselineLineCounts(repoPath, commits[0].commit.oid)
+      if (abortController.signal.aborted) return
+    }
+
     ws.send(JSON.stringify({
       type: 'progress',
       repoId,
@@ -272,7 +287,7 @@ async function parseRepoAsync(ws, repoId, repoPath, repoName, maxCommits, abortC
       // 使用 setImmediate 将 CPU 密集型计算放到下一个事件循环 tick，避免阻塞
       const stocks = await new Promise((resolve) => {
         setImmediate(() => {
-          resolve(buildFileStocks(partialCommits, repoId))
+          resolve(buildFileStocks(partialCommits, repoId, baselineLines))
         })
       })
 
@@ -307,7 +322,7 @@ async function parseRepoAsync(ws, repoId, repoPath, repoName, maxCommits, abortC
     // 最终完整构建也使用 setImmediate 避免阻塞
     const finalStocks = await new Promise((resolve) => {
       setImmediate(() => {
-        resolve(buildFileStocks(commits, repoId))
+        resolve(buildFileStocks(commits, repoId, baselineLines))
       })
     })
 

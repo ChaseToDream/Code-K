@@ -1,22 +1,30 @@
 /**
- * K线核心逻辑 — 前后端共享的纯函数
- * ⚠️ 警告：此为 src/lib/kline-core.ts 的同步副本。请勿直接修改此文件。
- *    修改请编辑 src/lib/kline-core.ts，然后手动同步到此处。
+ * K 线核心逻辑 — 前后端共享的唯一实现。
+ * 浏览器、Web Worker 与 Node 后端都从这里导入，避免多份副本漂移。
  */
 
 /**
  * 生成仓库 ID
- * 前后端统一使用完整 base64 编码（截断会导致同前缀路径碰撞，如 /home/user/ 下的所有仓库）
+ * 前后端统一使用完整 base64 编码（截断会导致同前缀路径碰撞）
  * @param {string} repoPath
  * @returns {string}
  */
 export function generateRepoId(repoPath) {
-  return Buffer.from(repoPath).toString('base64')
+  const encoder = new TextEncoder()
+  const data = encoder.encode(repoPath)
+  let binary = ''
+  for (let i = 0; i < data.length; i++) {
+    binary += String.fromCharCode(data[i])
+  }
+  if (typeof btoa === 'function') return btoa(binary)
+  return Buffer.from(binary, 'binary').toString('base64')
 }
 
 /**
  * 根据文件路径生成股票代码
  * 例: "src/components/Layout.tsx" → "LAYOUT.TSX"
+ * @param {string} path
+ * @returns {string}
  */
 export function generateTicker(path) {
   const parts = path.split('/')
@@ -30,16 +38,13 @@ export function generateTicker(path) {
 /**
  * 创建一根 K 线蜡烛
  *
- * 影线（high/low）语义 —— 对标真实股票蜡烛：
- * - 真实股票：high = 期间最高价，low = 期间最低价，始终满足 high ≥ 实体 ≥ low
- * - 代码仓库：一次 commit 期间文件行数会波动，极值为：
- *   - high = open + additions（先加后删时的峰值，文件膨胀到的最大行数）
- *   - low  = max(0, open − deletions)（先删后加时的谷底，文件收缩到的最小行数，不低于 0）
+ * 影线语义：
+ * - high = open + additions（先加后删时的峰值）
+ * - low  = max(0, open − deletions)（先删后加时的谷底）
+ * 不变量：high ≥ max(open, close) ≥ min(open, close) ≥ low ≥ 0
  *
- * 不变量（恒成立）：high ≥ max(open, close) ≥ min(open, close) ≥ low ≥ 0
- *
- * @param {object} commit - { oid, message, author, timestamp }
- * @param {object} fileChange - { additions, deletions, oldContent?, newContent? }
+ * @param {{ oid: string, message: string, author: string, timestamp: number }} commit
+ * @param {{ additions: number, deletions: number, oldContent?: string, newContent?: string }|undefined} fileChange
  * @param {number} open
  * @param {number} close
  */
@@ -47,11 +52,8 @@ export function createCandle(commit, fileChange, open, close) {
   const additions = fileChange?.additions ?? 0
   const deletions = fileChange?.deletions ?? 0
 
-  // 影线峰值/谷底
   const peak = open + additions
   const trough = Math.max(0, open - deletions)
-
-  // high 至少为实体上端，low 至多为实体下端（防御性兜底，保证不变量恒成立）
   const high = Math.max(peak, open, close)
   const low = Math.min(trough, open, close)
 
@@ -62,14 +64,13 @@ export function createCandle(commit, fileChange, open, close) {
     low,
     close,
     volume: additions + deletions,
+    additions,
+    deletions,
     commitMessage: commit.message,
     commitHash: commit.oid.slice(0, 8),
     author: commit.author,
-    additions,
-    deletions,
   }
 
-  // 内容透传：仅当 fileChange 携带时附加（后端模式通常没有内容）
   if (fileChange?.oldContent !== undefined) candle.oldContent = fileChange.oldContent
   if (fileChange?.newContent !== undefined) candle.newContent = fileChange.newContent
 
@@ -77,7 +78,26 @@ export function createCandle(commit, fileChange, open, close) {
 }
 
 /**
+ * 统计文本行数，与 `git grep -c` / `wc -l` 的语义一致：
+ * - 空文本 0 行
+ * - 以换行结尾的文本按换行数计
+ * - 不以换行结尾的最后一行也计 1 行
+ * @param {string} text
+ * @returns {number}
+ */
+export function countTextLines(text) {
+  if (text.length === 0) return 0
+  let newlines = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) newlines++
+  }
+  return newlines + (text.endsWith('\n') ? 0 : 1)
+}
+
+/**
  * 根据最后一根蜡烛计算涨跌幅
+ * @param {{ open: number, close: number }} lastCandle
+ * @returns {number}
  */
 export function calcChangePercent(lastCandle) {
   return lastCandle.open > 0

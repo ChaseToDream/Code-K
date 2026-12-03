@@ -14,7 +14,7 @@ function validateRepoPath(repoPath) {
 
   // 必须是绝对路径，禁止相对路径和 .. 遍历
   const normalized = resolve(repoPath)
-  if (!normalized.startsWith(sep) && !/^[A-Za-z]:[\\\/]/.test(normalized)) {
+  if (!normalized.startsWith(sep) && !/^[A-Za-z]:[\\/]/.test(normalized)) {
     throw new Error('仓库路径必须是绝对路径')
   }
 
@@ -30,7 +30,7 @@ function validateRepoPath(repoPath) {
       throw new Error('仓库路径不是目录')
     }
   } catch (err) {
-    throw new Error(`仓库路径不可访问: ${err.message}`)
+    throw new Error(`仓库路径不可访问: ${err.message}`, { cause: err })
   }
 
   return normalized
